@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VIGUESSR Multiplayer — Party Room &amp; 1v1 Duels</title>
+  <link rel="icon" type="image/png" href="logo.png" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Jersey+15&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet 1.9.4 -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Photo Sphere Viewer 5.7.4 (same stack as ViGuessr) -->
+  <script src="https://unpkg.com/three@0.152.0/build/three.min.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/@photo-sphere-viewer/core@5.7.4/index.css" />
+  <script src="https://unpkg.com/@photo-sphere-viewer/core@5.7.4/index.js"></script>
+
+  <!-- Socket.IO client served by Express -->
+  <script src="/socket.io/socket.io.js"></script>
+
+  <link rel="stylesheet" href="assets/css/multiplayer.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- VIEW 1: HOME (Create / Join Room) -->
+  <section id="view-home" class="view active">
+    <header class="top-bar">
+      <a href="/" class="brand-link">
+        <img src="logo.png" alt="ViGuessr" class="brand-logo" />
+        <span class="brand-title">VIGUESSR <span class="brand-badge">MULTIPLAYER</span></span>
+      </a>
+      <a href="/" class="btn btn-ghost">← Chơi đơn</a>
+    </header>
+
+    <main class="home-shell">
+      <div class="hero-card">
+        <h1 class="pixel-heading">ĐẤU TRƯỜNG ĐỊA LÝ VIỆT NAM</h1>
+        <p class="hero-sub">
+          Chơi cùng bạn bè theo chế độ <strong>Party Room (2–16 người)</strong> hoặc đấu tay đôi căng thẳng
+          <strong>1v1 Duels (6000 HP)</strong> trên dữ liệu 360° Mapillary của ViGuessr.
+        </p>
+
+        <div class="form-group">
+          <label for="input-nickname">Tên hiển thị của bạn</label>
+          <input id="input-nickname" type="text" maxlength="20" placeholder="Ví dụ: Thổ Địa Hà Nội" autocomplete="off" />
+        </div>
+
+        <div class="home-actions-grid">
+          <div class="action-card">
+            <h2>Tạo phòng mới</h2>
+            <p>Bạn là chủ phòng: chọn bản đồ, chế độ chơi và gửi link mời bạn bè.</p>
+            <button id="btn-create-room" class="btn btn-primary btn-lg">TẠO PHÒNG NGAY</button>
+          </div>
+
+          <div class="action-card">
+            <h2>Vào phòng có sẵn</h2>
+            <p>Nhập mã phòng 6 ký tự từ bạn bè để tham gia ngay.</p>
+            <div class="join-row">
+              <input id="input-room-code" type="text" maxlength="6" placeholder="MÃ PHÒNG" autocomplete="off" />
+              <button id="btn-join-room" class="btn btn-accent">VÀO</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- VIEW 2: LOBBY -->
+  <section id="view-lobby" class="view">
+    <header class="top-bar">
+      <div class="brand-link">
+        <img src="logo.png" alt="ViGuessr" class="brand-logo" />
+        <span class="brand-title">PHÒNG CHỜ</span>
+      </div>
+      <div class="room-code-bar">
+        <span class="room-code-label">MÃ PHÒNG:</span>
+        <span id="lobby-room-code" class="room-code-pill">------</span>
+        <button id="btn-copy-invite" class="btn btn-secondary btn-sm">Copy Link Mời</button>
+        <button id="btn-leave-room" class="btn btn-danger btn-sm">Rời phòng</button>
+      </div>
+    </header>
+
+    <main class="lobby-grid">
+      <!-- Players & Chat -->
+      <div class="panel players-panel">
+        <div class="panel-header">
+          <h2>Người chơi (<span id="lobby-player-count">0</span>)</h2>
+          <span id="lobby-mode-pill" class="mode-pill">Party Room</span>
+        </div>
+        <ul id="lobby-player-list" class="player-list"></ul>
+
+        <div class="chat-box">
+          <div class="chat-header">Trò chuyện phòng</div>
+          <div id="lobby-chat-messages" class="chat-messages"></div>
+          <form id="lobby-chat-form" class="chat-form">
+            <input id="lobby-chat-input" type="text" maxlength="200" placeholder="Nhắn gì đó cho cả phòng..." autocomplete="off" />
+            <button type="submit" class="btn btn-secondary btn-sm">Gửi</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Settings Panel -->
+      <div class="panel settings-panel">
+        <div class="panel-header">
+          <h2>Cài đặt trận đấu</h2>
+          <span id="host-only-hint" class="muted-hint">Chỉ chủ phòng được chỉnh</span>
+        </div>
+
+        <div class="mode-selector">
+          <button type="button" class="mode-tab active" data-mode="party">
+            <strong>Party Room</strong>
+            <small>2–16 người • Tính tổng điểm</small>
+          </button>
+          <button type="button" class="mode-tab" data-mode="duels">
+            <strong>1v1 Duels</strong>
+            <small>2 người • 6000 HP • Sát thương x1.5+</small>
+          </button>
+        </div>
+
+        <div class="settings-fields">
+          <div class="form-group">
+            <label for="setting-region">Khu vực bản đồ</label>
+            <select id="setting-region">
+              <option value="HN">Hà Nội (HN)</option>
+              <option value="TPHCM">TP. Hồ Chí Minh (TPHCM)</option>
+              <option value="DN">Đà Nẵng (DN)</option>
+              <option value="HUE">Huế (HUE)</option>
+              <option value="HP">Hải Phòng (HP)</option>
+              <option value="ND">Nam Định (ND)</option>
+              <option value="ALL">Toàn Việt Nam (Ngẫu nhiên 6 thành phố)</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group" id="group-total-rounds">
+              <label for="setting-rounds">Số vòng</label>
+              <select id="setting-rounds">
+                <option value="3">3 vòng</option>
+                <option value="5" selected>5 vòng</option>
+                <option value="8">8 vòng</option>
+                <option value="10">10 vòng</option>
+              </select>
+            </div>
+
+            <div class="form-group" id="group-initial-hp" style="display: none;">
+              <label for="setting-hp">Máu khởi điểm (HP)</label>
+              <select id="setting-hp">
+                <option value="4000">4,000 HP</option>
+                <option value="6000" selected>6,000 HP</option>
+                <option value="10000">10,000 HP</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="setting-duration">Thời gian / vòng</label>
+              <select id="setting-duration">
+                <option value="30">30 giây</option>
+                <option value="60" selected>60 giây</option>
+                <option value="90">90 giây</option>
+                <option value="120">120 giây</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group" id="group-countdown">
+            <label for="setting-countdown">Đếm ngược khi có người chốt trước</label>
+            <select id="setting-countdown">
+              <option value="15" selected>15 giây (chuẩn GeoGuessr)</option>
+              <option value="0">Tắt (chờ hết giờ hoặc tất cả chốt)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="lobby-start-area">
+          <div id="start-validation-msg" class="validation-msg"></div>
+          <button id="btn-start-game" class="btn btn-primary btn-lg">BẮT ĐẦU TRẬN ĐẤU</button>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- VIEW 3: IN-GAME -->
+  <section id="view-game" class="view game-view">
+    <!-- Top HUD -->
+    <header id="hud-party" class="hud-bar">
+      <div class="hud-left">
+        <span class="hud-chip" id="hud-party-round">Vòng 1/5</span>
+        <span class="hud-chip hud-region" id="hud-party-region">Hà Nội</span>
+      </div>
+      <div class="hud-center">
+        <div id="hud-party-timer" class="timer-pill">01:00</div>
+        <div id="hud-party-urgent" class="urgent-badge" style="display:none;">15s CUỐI!</div>
+      </div>
+      <div class="hud-right">
+        <span class="hud-chip" id="hud-party-locked">Đã chốt: 0/0</span>
+        <span class="hud-chip hud-score" id="hud-party-score">0 điểm</span>
+      </div>
+    </header>
+
+    <header id="hud-duels" class="hud-bar duels-hud" style="display: none;">
+      <div class="duel-fighter left">
+        <div class="fighter-meta">
+          <span class="fighter-dot" id="duel-p1-dot"></span>
+          <span class="fighter-name" id="duel-p1-name">Player 1</span>
+          <span class="fighter-lock" id="duel-p1-lock"></span>
+        </div>
+        <div class="hp-track">
+          <div class="hp-fill" id="duel-p1-hp-bar" style="width: 100%;"></div>
+          <span class="hp-text" id="duel-p1-hp-text">6000 HP</span>
+        </div>
+      </div>
+
+      <div class="duel-center">
+        <div class="duel-round-row">
+          <span id="hud-duel-round">Vòng 1</span>
+          <span id="hud-duel-mult" class="mult-badge">x1.0</span>
+        </div>
+        <div id="hud-duel-timer" class="timer-pill">01:00</div>
+        <div id="hud-duel-urgent" class="urgent-badge" style="display:none;">15s CHỐT HẠ!</div>
+      </div>
+
+      <div class="duel-fighter right">
+        <div class="fighter-meta">
+          <span class="fighter-lock" id="duel-p2-lock"></span>
+          <span class="fighter-name" id="duel-p2-name">Player 2</span>
+          <span class="fighter-dot" id="duel-p2-dot"></span>
+        </div>
+        <div class="hp-track">
+          <div class="hp-fill" id="duel-p2-hp-bar" style="width: 100%;"></div>
+          <span class="hp-text" id="duel-p2-hp-text">6000 HP</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 360° Panorama -->
+    <div class="pano-stage">
+      <div id="mp-pano" class="mp-pano"></div>
+      <div id="mp-pano-loading" class="pano-loading">
+        <div class="spinner"></div>
+        <p>Đang tải ảnh đường phố 360° từ Mapillary...</p>
+      </div>
+    </div>
+
+    <!-- Floating / Responsive Minimap -->
+    <div id="minimap-dock" class="minimap-dock">
+      <div class="minimap-toolbar">
+        <span>Chọn vị trí trên bản đồ</span>
+        <div class="minimap-tools">
+          <button type="button" id="btn-toggle-pin-size" class="btn-icon" title="Phóng to / thu nhỏ">⤢</button>
+        </div>
+      </div>
+      <div id="mp-minimap" class="mp-minimap"></div>
+      <button id="btn-submit-guess" class="btn btn-primary btn-guess" disabled>
+        CHỌN VỊ TRÍ ĐỂ CHỐT
+      </button>
+    </div>
+  </section>
+
+  <!-- VIEW 4: ROUND RESULT & MATCH END -->
+  <section id="view-result" class="view result-view">
+    <header class="top-bar">
+      <div class="brand-link">
+        <img src="logo.png" alt="ViGuessr" class="brand-logo" />
+        <span id="result-title" class="brand-title">KẾT QUẢ VÒNG 1</span>
+      </div>
+      <div id="result-header-actions" class="room-code-bar"></div>
+    </header>
+
+    <main class="result-grid">
+      <div class="result-map-card">
+        <div id="mp-result-map" class="mp-result-map"></div>
+        <div id="match-round-tabs" class="round-tabs" style="display: none;"></div>
+      </div>
+
+      <div class="panel result-side-panel">
+        <div id="duels-round-banner" class="duels-banner" style="display: none;"></div>
+        <div id="match-podium" class="podium-box" style="display: none;"></div>
+
+        <h3 id="result-table-heading">Bảng điểm vòng này</h3>
+        <div id="result-list" class="result-list"></div>
+
+        <div class="result-actions">
+          <button id="btn-next-round" class="btn btn-primary btn-lg" style="display: none;">
+            VÒNG TIẾP THEO →
+          </button>
+          <button id="btn-play-again" class="btn btn-accent btn-lg" style="display: none;">
+            CHƠI LẠI (VỀ PHÒNG CHỜ)
+          </button>
+          <p id="waiting-host-msg" class="muted-hint" style="display: none;">
+            Đang chờ chủ phòng tiếp tục...
+          </p>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <script src="assets/js/multiplayer.js"></script>
+</body>
+</html>

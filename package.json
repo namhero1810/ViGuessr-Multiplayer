@@ -1,0 +1,21 @@
+{
+  "name": "viguessr-multiplayer",
+  "version": "1.0.0",
+  "description": "ViGuessr Multiplayer (Party Room & 1v1 Duels) built on luuvanduc1999/viguessr",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  }
+}
