@@ -68,7 +68,10 @@ function createServer(options = {}) {
   });
 
   app.get('/api/regions', (_req, res) => {
-    res.json({ regions: getRegionsList() });
+    res.json({
+      regions: getRegionsList(),
+      tileUrl: process.env.MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    });
   });
 
   app.get('/api/location', async (req, res) => {

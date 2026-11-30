@@ -9,10 +9,11 @@ Nâng cấp từ mã nguồn mở [**luuvanduc1999/viguessr**](https://github.co
   - **Party Room (2–16 người)** & **1v1 Duels (6000 HP, nhân sát thương x1.5+ từ vòng 5, đếm ngược 15s)**.
   - **Đồng bộ tải bản đồ (`ROUND_PREPARING`):** Cả phòng chờ nhau tải xong ảnh 360° mới bắt đầu đếm giờ (kèm timeout an toàn 20 giây).
   - **Minimap phóng to 3 mức:** Nhỏ / Vừa / Toàn chiều ngang giống GeoGuessr (phím tắt `M`).
-- **Tối ưu chịu tải (100–1.000 CCU):** Pano Pool Cache, ưu tiên ảnh `thumb_2048_url`, rate-limit chống spam kết nối/tạo phòng/chat, dùng map tile CARTO Voyager.
+- **Tối ưu chịu tải (100–1.000 CCU):** Pano Pool Cache, ưu tiên ảnh `thumb_2048_url`, rate-limit chống spam kết nối/tạo phòng/chat, dùng map tile OpenStreetMap (hỗ trợ đổi qua `MAP_TILE_URL`).
 
 ## Biến môi trường tùy chọn (Production)
 - `MAPILLARY_TOKEN`: Mapillary Access Token riêng của bạn (khuyến nghị khi mở public).
+- `MAP_TILE_URL`: URL map tile tùy chọn (mặc định `https://tile.openstreetmap.org/{z}/{x}/{y}.png`).
 - `ALLOWED_ORIGINS`: Danh sách domain được phép kết nối WebSocket (cách nhau bởi dấu phẩy).
 - `PORT`: Cổng chạy server (mặc định `3000`).
 

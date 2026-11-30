@@ -1,9 +1,8 @@
 'use strict';
 
 (function () {
-  const CARTO_TILES = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-
   const state = {
+    tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     socket: null,
     regions: [],
     regionsByCode: {},
@@ -419,7 +418,7 @@
       attributionControl: false,
     }).setView(center, zoom);
 
-    L.tileLayer(CARTO_TILES, { maxZoom: 19 }).addTo(map);
+    L.tileLayer(state.tileUrl, { maxZoom: 19 }).addTo(map);
 
     if (dist) {
       applyDistrictMask(map, dist);
@@ -549,7 +548,7 @@
       [roundSummary.trueLocation.lat, roundSummary.trueLocation.lng],
       13
     );
-    L.tileLayer(CARTO_TILES, { maxZoom: 19 }).addTo(map);
+    L.tileLayer(state.tileUrl, { maxZoom: 19 }).addTo(map);
 
     if (roundSummary.trueLocation.districtCode) {
       const d = state.districtsByCode[roundSummary.trueLocation.districtCode];
@@ -800,6 +799,7 @@
     try {
       const res = await fetch('/api/regions');
       const data = await res.json();
+      if (data && data.tileUrl) state.tileUrl = data.tileUrl;
       if (data && Array.isArray(data.regions)) {
         state.regions = data.regions;
         data.regions.forEach((r) => {
