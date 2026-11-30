@@ -1,30 +1,28 @@
 'use strict';
 
 (function () {
-  const REGION_META = {
-    HN: { name: 'Hà Nội', center: [21.0285, 105.8542], zoom: 12 },
-    TPHCM: { name: 'TP. Hồ Chí Minh', center: [10.7769, 106.7009], zoom: 12 },
-    DN: { name: 'Đà Nẵng', center: [16.0610, 108.2210], zoom: 12 },
-    HUE: { name: 'Huế', center: [16.4637, 107.5909], zoom: 12 },
-    HP: { name: 'Hải Phòng', center: [20.8561, 106.6822], zoom: 12 },
-    ND: { name: 'Nam Định', center: [20.4275, 106.1684], zoom: 12 },
-    ALL: { name: 'Toàn Việt Nam', center: [16.05, 106.5], zoom: 6 },
-  };
+  const CARTO_TILES = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
 
   const state = {
     socket: null,
+    regions: [],
+    regionsByCode: {},
+    districtsByCode: {},
     playerId: null,
     playerToken: sessionStorage.getItem('vg_mp_token') || null,
     roomCode: null,
     room: null,
     clockOffsetMs: 0,
     timerInterval: null,
+    prepareInterval: null,
     panoViewer: null,
     currentImageId: null,
+    readySentForRound: 0,
     minimap: null,
     minimapMarker: null,
     draftCoord: null,
     resultMap: null,
+    mapSize: 'compact',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -35,9 +33,7 @@
     el.className = `toast${isError ? ' error' : ''}`;
     el.textContent = message;
     container.appendChild(el);
-    setTimeout(() => {
-      el.remove();
-    }, 3600);
+    setTimeout(() => el.remove(), 3400);
   }
 
   function formatDuration(sec) {
@@ -51,6 +47,22 @@
     if (meters === null || meters === undefined) return 'Không đoán';
     if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
     return `${Math.round(meters)} m`;
+  }
+
+  function pointInPolygon(lat, lng, polygon) {
+    if (!Array.isArray(polygon) || polygon.length < 3) return true;
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+      const xi = polygon[i][0];
+      const yi = polygon[i][1];
+      const xj = polygon[j][0];
+      const yj = polygon[j][1];
+      const intersect =
+        yi > lng !== yj > lng &&
+        lat < ((xj - xi) * (lng - yi)) / (yj - yi + 1e-15) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
   }
 
   function switchView(viewId) {
@@ -77,17 +89,73 @@
     if (isAnswer) {
       return L.divIcon({
         className: 'custom-pin-icon',
-        html: `<div style="width:22px;height:22px;border-radius:50%;background:#10b981;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;font-size:12px;">★</div>`,
+        html: `<div style="width:22px;height:22px;border-radius:50%;background:#10b981;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;">★</div>`,
         iconSize: [22, 22],
         iconAnchor: [11, 11],
       });
     }
     return L.divIcon({
       className: 'custom-pin-icon',
-      html: `<div style="width:16px;height:16px;border-radius:50%;background:${color};border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.6);"></div>`,
+      html: `<div style="width:16px;height:16px;border-radius:50%;background:${color};border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.45);"></div>`,
       iconSize: [16, 16],
       iconAnchor: [8, 8],
     });
+  }
+
+  function applyDistrictMask(map, district) {
+    if (!district || !Array.isArray(district.polygon)) return;
+    const worldRing = [
+      [90, -180],
+      [90, 180],
+      [-90, 180],
+      [-90, -180],
+    ];
+    L.polygon([worldRing, district.polygon], {
+      stroke: false,
+      fillColor: '#0c2340',
+      fillOpacity: 0.62,
+      interactive: false,
+    }).addTo(map);
+
+    const border = L.polygon(district.polygon, {
+      color: '#0284c7',
+      weight: 3,
+      fillOpacity: 0,
+      interactive: false,
+    }).addTo(map);
+
+    const bounds = border.getBounds();
+    map.fitBounds(bounds, { padding: [16, 16] });
+    map.setMaxBounds(bounds.pad(0.25));
+  }
+
+  function getAreaLabel(room) {
+    const reg = state.regionsByCode[room.settings.region];
+    const dist = room.settings.district
+      ? state.districtsByCode[room.settings.district]
+      : null;
+    if (dist && reg) return `${dist.name} • ${reg.name}`;
+    return reg ? reg.name : room.settings.region;
+  }
+
+  function populateDistrictSelect(regionCode, selectedDistrict) {
+    const select = $('setting-district');
+    const reg = state.regionsByCode[regionCode];
+    const districts = (reg && reg.districts) || [];
+    select.innerHTML = '';
+
+    districts.forEach((d) => {
+      const opt = document.createElement('option');
+      opt.value = d.code;
+      opt.textContent = d.name;
+      select.appendChild(opt);
+    });
+
+    if (selectedDistrict && districts.some((d) => d.code === selectedDistrict)) {
+      select.value = selectedDistrict;
+    } else if (districts[0]) {
+      select.value = districts[0].code;
+    }
   }
 
   function renderLobby(room) {
@@ -122,7 +190,7 @@
       if (p.isHost) {
         const tag = document.createElement('span');
         tag.className = 'host-tag';
-        tag.textContent = 'HOST';
+        tag.textContent = 'CHỦ PHÒNG';
         right.appendChild(tag);
       }
       if (!p.connected) {
@@ -137,13 +205,20 @@
       listEl.appendChild(li);
     }
 
-    // Sync settings controls
     document.querySelectorAll('.mode-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.mode === room.settings.mode);
       btn.disabled = !isHost;
     });
 
+    const isDistrictMode = Boolean(room.settings.district);
+    $('setting-scope').value = isDistrictMode ? 'district' : 'city';
     $('setting-region').value = room.settings.region;
+    populateDistrictSelect(room.settings.region, room.settings.district);
+
+    const reg = state.regionsByCode[room.settings.region];
+    const hasDistricts = reg && Array.isArray(reg.districts) && reg.districts.length > 0;
+    $('group-district').style.display = isDistrictMode && hasDistricts ? 'block' : 'none';
+
     $('setting-rounds').value = String(room.settings.totalRounds);
     $('setting-hp').value = String(room.settings.initialHp);
     $('setting-duration').value = String(room.settings.roundDurationSec);
@@ -155,7 +230,9 @@
     $('group-countdown').style.display = isDuels ? 'none' : 'block';
 
     [
+      'setting-scope',
       'setting-region',
+      'setting-district',
       'setting-rounds',
       'setting-hp',
       'setting-duration',
@@ -164,26 +241,22 @@
       $(id).disabled = !isHost;
     });
 
-    $('host-only-hint').textContent = isHost
-      ? 'Bạn là chủ phòng'
-      : 'Chỉ chủ phòng được chỉnh';
-
     const connectedCount = room.players.filter((p) => p.connected).length;
     const startBtn = $('btn-start-game');
     const validMsg = $('start-validation-msg');
 
     if (!isHost) {
       startBtn.disabled = true;
-      startBtn.textContent = 'ĐANG CHỜ CHỦ PHÒNG BẮT ĐẦU...';
+      startBtn.textContent = 'CHỜ CHỦ PHÒNG BẮT ĐẦU...';
       validMsg.textContent = '';
     } else if (isDuels && connectedCount !== 2) {
       startBtn.disabled = true;
       startBtn.textContent = 'BẮT ĐẦU TRẬN ĐẤU';
-      validMsg.textContent = `1v1 Duels cần đúng 2 người chơi (hiện có ${connectedCount}).`;
+      validMsg.textContent = 'Phòng 1v1 Duels cần đúng 2 người chơi để bắt đầu.';
     } else if (!isDuels && connectedCount < 2) {
       startBtn.disabled = true;
       startBtn.textContent = 'BẮT ĐẦU TRẬN ĐẤU';
-      validMsg.textContent = 'Party Room cần ít nhất 2 người chơi để bắt đầu.';
+      validMsg.textContent = 'Phòng cần ít nhất 2 người chơi để bắt đầu';
     } else {
       startBtn.disabled = false;
       startBtn.textContent = 'BẮT ĐẦU TRẬN ĐẤU';
@@ -207,7 +280,7 @@
     line.className = 'chat-line';
 
     const author = document.createElement('strong');
-    author.style.color = msg.playerColor || '#5dd5a2';
+    author.style.color = msg.playerColor || '#0284c7';
     author.textContent = `${msg.playerName}:`;
 
     const text = document.createElement('span');
@@ -228,23 +301,33 @@
     }
   }
 
-  function loadPanorama(locationData) {
+  function notifyClientReady(roundNumber) {
+    if (state.readySentForRound === roundNumber) return;
+    state.readySentForRound = roundNumber;
+    if (state.roomCode) {
+      state.socket.emit('game:client_ready', { code: state.roomCode });
+    }
+  }
+
+  function loadPanorama(locationData, roundNumber) {
     const panoEl = $('mp-pano');
-    const loadingEl = $('mp-pano-loading');
-
-    if (!locationData || !locationData.imageUrl) {
-      loadingEl.classList.add('visible');
-      return;
-    }
-
-    if (state.currentImageId === locationData.id && state.panoViewer) {
-      return;
-    }
+    if (!locationData || !locationData.imageUrl) return;
+    if (state.currentImageId === locationData.id && state.panoViewer) return;
 
     state.currentImageId = locationData.id;
     destroyPanoViewer();
     panoEl.innerHTML = '';
-    loadingEl.classList.add('visible');
+
+    const mountFallback = (url) => {
+      destroyPanoViewer();
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = 'Ảnh đường phố 360°';
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+      img.onload = () => notifyClientReady(roundNumber);
+      img.onerror = () => notifyClientReady(roundNumber);
+      panoEl.appendChild(img);
+    };
 
     try {
       if (window.PhotoSphereViewer && window.PhotoSphereViewer.Viewer) {
@@ -260,28 +343,67 @@
         });
 
         viewer.addEventListener('panorama-loaded', () => {
-          loadingEl.classList.remove('visible');
+          notifyClientReady(roundNumber);
         });
 
         viewer.addEventListener('panorama-error', () => {
-          loadingEl.classList.remove('visible');
-          destroyPanoViewer();
-          panoEl.innerHTML = `<img src="${locationData.imageUrl}" alt="Street View" style="width:100%;height:100%;object-fit:cover;" />`;
+          mountFallback(locationData.fallbackUrl || locationData.imageUrl);
         });
 
         state.panoViewer = viewer;
       } else {
-        loadingEl.classList.remove('visible');
-        panoEl.innerHTML = `<img src="${locationData.imageUrl}" alt="Street View" style="width:100%;height:100%;object-fit:cover;" />`;
+        mountFallback(locationData.imageUrl);
       }
     } catch (_) {
-      loadingEl.classList.remove('visible');
-      panoEl.innerHTML = `<img src="${locationData.imageUrl}" alt="Street View" style="width:100%;height:100%;object-fit:cover;" />`;
+      mountFallback(locationData.imageUrl);
     }
   }
 
-  function initOrResetMinimap(regionCode) {
-    const meta = REGION_META[regionCode] || REGION_META.HN;
+  function renderPreparingOverlay(room) {
+    const loadingEl = $('mp-pano-loading');
+    loadingEl.classList.add('visible');
+
+    const connected = room.players.filter((p) => p.connected);
+    const readyCount = connected.filter((p) => p.ready).length;
+    $('mp-prepare-progress').textContent = `Đã sẵn sàng: ${readyCount}/${connected.length} người chơi`;
+
+    const chipsEl = $('mp-prepare-players');
+    chipsEl.innerHTML = '';
+    connected.forEach((p) => {
+      const chip = document.createElement('span');
+      chip.className = `prep-chip${p.ready ? ' ready' : ''}`;
+      chip.textContent = p.ready ? `✓ ${p.name}` : `... ${p.name}`;
+      chipsEl.appendChild(chip);
+    });
+
+    if (state.prepareInterval) clearInterval(state.prepareInterval);
+    const updateTimeoutText = () => {
+      if (!state.room || state.room.phase !== 'ROUND_PREPARING' || !state.room.prepareEndsAt) {
+        $('mp-prepare-timeout').textContent = '';
+        return;
+      }
+      const adjustedNow = Date.now() + state.clockOffsetMs;
+      const remain = Math.max(0, Math.ceil((state.room.prepareEndsAt - adjustedNow) / 1000));
+      $('mp-prepare-timeout').textContent = `Tự bắt đầu sau ${remain}s`;
+    };
+    updateTimeoutText();
+    state.prepareInterval = setInterval(updateTimeoutText, 250);
+  }
+
+  function hidePreparingOverlay() {
+    if (state.prepareInterval) {
+      clearInterval(state.prepareInterval);
+      state.prepareInterval = null;
+    }
+    $('mp-pano-loading').classList.remove('visible');
+  }
+
+  function initOrResetMinimap(room) {
+    const reg = state.regionsByCode[room.settings.region];
+    const dist = room.settings.district
+      ? state.districtsByCode[room.settings.district]
+      : null;
+
     if (state.minimap) {
       state.minimap.remove();
       state.minimap = null;
@@ -289,18 +411,28 @@
     }
     state.draftCoord = null;
 
+    const center = dist ? dist.center : reg ? reg.center : [21.0285, 105.8542];
+    const zoom = dist ? 14 : reg ? reg.defaultZoom : 12;
+
     const map = L.map('mp-minimap', {
       zoomControl: true,
       attributionControl: false,
-    }).setView(meta.center, meta.zoom);
+    }).setView(center, zoom);
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-    }).addTo(map);
+    L.tileLayer(CARTO_TILES, { maxZoom: 19 }).addTo(map);
+
+    if (dist) {
+      applyDistrictMask(map, dist);
+    }
 
     map.on('click', (e) => {
       const me = state.room && state.room.players.find((p) => p.id === state.playerId);
       if (!state.room || state.room.phase !== 'ROUND_ACTIVE' || (me && me.lockedIn)) {
+        return;
+      }
+
+      if (dist && !pointInPolygon(e.latlng.lat, e.latlng.lng, dist.polygon)) {
+        showToast(`Vui lòng chọn bên trong ${dist.name}!`, true);
         return;
       }
 
@@ -310,7 +442,7 @@
       if (state.minimapMarker) {
         state.minimapMarker.setLatLng(e.latlng);
       } else {
-        const myColor = (me && me.color) || '#5dd5a2';
+        const myColor = (me && me.color) || '#0284c7';
         state.minimapMarker = L.marker(e.latlng, {
           icon: createColoredIcon(myColor, false),
         }).addTo(map);
@@ -318,7 +450,7 @@
 
       const btn = $('btn-submit-guess');
       btn.disabled = false;
-      btn.textContent = 'CHỐT VỊ TRÍ (SPACE)';
+      btn.textContent = 'CHỐT VỊ TRÍ';
 
       state.socket.emit('game:draft_guess', {
         code: state.roomCode,
@@ -338,9 +470,8 @@
     const me = room.players.find((p) => p.id === state.playerId);
 
     if (!isDuels) {
-      const regionName = (REGION_META[room.settings.region] || REGION_META.HN).name;
       $('hud-party-round').textContent = `Vòng ${room.roundNumber}/${room.settings.totalRounds}`;
-      $('hud-party-region').textContent = regionName;
+      $('hud-party-region').textContent = getAreaLabel(room);
       const lockedCount = room.players.filter((p) => p.lockedIn).length;
       $('hud-party-locked').textContent = `Đã chốt: ${lockedCount}/${room.players.length}`;
       $('hud-party-score').textContent = `${me ? me.totalScore.toLocaleString() : 0} điểm`;
@@ -369,9 +500,12 @@
     }
 
     const submitBtn = $('btn-submit-guess');
-    if (me && me.lockedIn) {
+    if (room.phase === 'ROUND_PREPARING') {
       submitBtn.disabled = true;
-      submitBtn.textContent = 'ĐÃ CHỐT! ĐANG CHỜ ĐỐI THỦ...';
+      submitBtn.textContent = 'ĐANG CHỜ ĐỒNG BỘ...';
+    } else if (me && me.lockedIn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'ĐÃ CHỐT VỊ TRÍ';
     } else if (!state.draftCoord) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'CHỌN VỊ TRÍ ĐỂ CHỐT';
@@ -411,13 +545,16 @@
       state.resultMap = null;
     }
 
-    const map = L.map('mp-result-map').setView(
+    const map = L.map('mp-result-map', { attributionControl: false }).setView(
       [roundSummary.trueLocation.lat, roundSummary.trueLocation.lng],
       13
     );
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-    }).addTo(map);
+    L.tileLayer(CARTO_TILES, { maxZoom: 19 }).addTo(map);
+
+    if (roundSummary.trueLocation.districtCode) {
+      const d = state.districtsByCode[roundSummary.trueLocation.districtCode];
+      if (d) applyDistrictMask(map, d);
+    }
 
     const trueLatLng = [roundSummary.trueLocation.lat, roundSummary.trueLocation.lng];
     const markers = [];
@@ -426,7 +563,7 @@
       icon: createColoredIcon('#10b981', true),
     })
       .addTo(map)
-      .bindPopup(`<strong>Đáp án thật</strong> (${roundSummary.trueLocation.cityCode})`);
+      .bindPopup(`<strong>Đáp án thật</strong>`);
     markers.push(trueMarker);
 
     for (const r of roundSummary.results) {
@@ -459,6 +596,7 @@
       clearInterval(state.timerInterval);
       state.timerInterval = null;
     }
+    hidePreparingOverlay();
     destroyPanoViewer();
     state.currentImageId = null;
 
@@ -480,7 +618,7 @@
       const ds = summary.duelsSummary;
       duelsBanner.style.display = 'block';
       if (ds.damage === 0) {
-        duelsBanner.textContent = `Hòa điểm vòng này! Không ai bị trừ máu (Hệ số x${ds.multiplier.toFixed(1)}).`;
+        duelsBanner.textContent = `Hòa điểm vòng này! (Hệ số x${ds.multiplier.toFixed(1)})`;
       } else {
         const winner = room.players.find((p) => p.id === ds.winnerOfRoundId);
         const loser = room.players.find((p) => p.id === ds.loserOfRoundId);
@@ -494,16 +632,15 @@
       podiumBox.style.display = 'block';
       const winner = room.players.find((p) => p.id === room.matchWinnerId);
       if (isDuels) {
-        podiumBox.innerHTML = `<h2>${winner ? `CHIẾN THẮNG: ${winner.name}` : 'HÒA TRẬN'}</h2><p>Trận 1v1 Duels kết thúc sau ${room.roundNumber} vòng.</p>`;
+        podiumBox.innerHTML = `<h2>${winner ? `CHIẾN THẮNG: ${winner.name}` : 'HÒA TRẬN'}</h2>`;
       } else {
         const sorted = [...room.players].sort((a, b) => b.totalScore - a.totalScore);
-        podiumBox.innerHTML = `<h2>QUÁN QUÂN: ${sorted[0] ? sorted[0].name : ''}</h2><p>Tổng điểm: ${sorted[0] ? sorted[0].totalScore.toLocaleString() : 0} điểm</p>`;
+        podiumBox.innerHTML = `<h2>QUÁN QUÂN: ${sorted[0] ? sorted[0].name : ''}</h2><p>Tổng điểm: ${sorted[0] ? sorted[0].totalScore.toLocaleString() : 0}</p>`;
       }
     } else {
       podiumBox.style.display = 'none';
     }
 
-    // Round tabs on Match End
     if (isMatchEnd && Array.isArray(room.roundHistory) && room.roundHistory.length > 0) {
       roundTabsEl.style.display = 'flex';
       roundTabsEl.innerHTML = '';
@@ -557,7 +694,7 @@
       sub.className = 'result-row-sub';
       sub.textContent = isMatchEnd
         ? isDuels
-          ? `Còn ${r.hp.toLocaleString()} HP • Tổng ${r.totalScore.toLocaleString()} điểm`
+          ? `Còn ${r.hp.toLocaleString()} HP • ${r.totalScore.toLocaleString()} điểm`
           : `Tổng điểm: ${r.totalScore.toLocaleString()}`
         : `${formatDistance(r.distanceMeters)}${r.autoSubmitted ? ' (tự chốt)' : ''}`;
 
@@ -600,6 +737,7 @@
     }
 
     if (room.phase === 'LOBBY') {
+      hidePreparingOverlay();
       destroyPanoViewer();
       state.currentImageId = null;
       renderLobby(room);
@@ -609,15 +747,29 @@
     if (room.phase === 'LOADING_ROUND') {
       switchView('view-game');
       $('mp-pano-loading').classList.add('visible');
+      $('mp-prepare-progress').textContent = 'Đang tìm ảnh 360°...';
+      return;
+    }
+
+    if (room.phase === 'ROUND_PREPARING') {
+      switchView('view-game');
+      if (prevPhase !== 'ROUND_PREPARING' || prevRound !== room.roundNumber) {
+        state.readySentForRound = 0;
+        initOrResetMinimap(room);
+        loadPanorama(room.currentLocation, room.roundNumber);
+      }
+      updateGameHud(room);
+      renderPreparingOverlay(room);
       return;
     }
 
     if (room.phase === 'ROUND_ACTIVE') {
       switchView('view-game');
-      if (prevPhase !== 'ROUND_ACTIVE' || prevRound !== room.roundNumber) {
-        initOrResetMinimap(room.settings.region);
+      hidePreparingOverlay();
+      if (prevRound !== room.roundNumber || !state.minimap) {
+        initOrResetMinimap(room);
       }
-      loadPanorama(room.currentLocation);
+      loadPanorama(room.currentLocation, room.roundNumber);
       updateGameHud(room);
       startSyncedTimer(room);
       return;
@@ -626,6 +778,38 @@
     if (room.phase === 'ROUND_RESULT' || room.phase === 'MATCH_END') {
       renderResultOrMatchEnd(room);
     }
+  }
+
+  function setMinimapSize(size) {
+    state.mapSize = size;
+    const dock = $('minimap-dock');
+    dock.classList.remove('size-medium', 'size-full');
+    if (size === 'medium') dock.classList.add('size-medium');
+    if (size === 'full') dock.classList.add('size-full');
+
+    document.querySelectorAll('.size-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.size === size);
+    });
+
+    if (state.minimap) {
+      setTimeout(() => state.minimap.invalidateSize(), 220);
+    }
+  }
+
+  async function loadRegionsMeta() {
+    try {
+      const res = await fetch('/api/regions');
+      const data = await res.json();
+      if (data && Array.isArray(data.regions)) {
+        state.regions = data.regions;
+        data.regions.forEach((r) => {
+          state.regionsByCode[r.code] = r;
+          (r.districts || []).forEach((d) => {
+            state.districtsByCode[d.code] = d;
+          });
+        });
+      }
+    } catch (_) {}
   }
 
   function bindEvents() {
@@ -657,7 +841,7 @@
     $('btn-join-room').addEventListener('click', async () => {
       const code = $('input-room-code').value.trim().toUpperCase();
       if (!code) {
-        showToast('Vui lòng nhập mã phòng 6 ký tự.', true);
+        showToast('Vui lòng nhập mã phòng.', true);
         return;
       }
       try {
@@ -680,7 +864,7 @@
       const url = `${window.location.origin}/multiplayer.html?room=${state.roomCode}`;
       try {
         await navigator.clipboard.writeText(url);
-        showToast(`Đã copy link mời phòng ${state.roomCode}!`);
+        showToast(`Đã sao chép link mời phòng ${state.roomCode}!`);
       } catch (_) {
         showToast(url);
       }
@@ -707,31 +891,55 @@
       });
     });
 
-    const settingHandler = async () => {
+    const sendSettings = async (patch) => {
       try {
         await emitAsync('room:settings', {
           code: state.roomCode,
-          settings: {
-            region: $('setting-region').value,
-            totalRounds: Number($('setting-rounds').value),
-            initialHp: Number($('setting-hp').value),
-            roundDurationSec: Number($('setting-duration').value),
-            guessCountdownSec: Number($('setting-countdown').value),
-          },
+          settings: patch,
         });
       } catch (err) {
         showToast(err.message, true);
       }
     };
 
-    [
-      'setting-region',
-      'setting-rounds',
-      'setting-hp',
-      'setting-duration',
-      'setting-countdown',
-    ].forEach((id) => {
-      $(id).addEventListener('change', settingHandler);
+    $('setting-scope').addEventListener('change', () => {
+      const scope = $('setting-scope').value;
+      let region = $('setting-region').value;
+      if (scope === 'district') {
+        if (region === 'ALL') region = 'HN';
+        const reg = state.regionsByCode[region];
+        const firstDist = reg && reg.districts && reg.districts[0] ? reg.districts[0].code : null;
+        sendSettings({ region, district: firstDist });
+      } else {
+        sendSettings({ district: null });
+      }
+    });
+
+    $('setting-region').addEventListener('change', () => {
+      const region = $('setting-region').value;
+      const scope = $('setting-scope').value;
+      if (scope === 'district' && region !== 'ALL') {
+        const reg = state.regionsByCode[region];
+        const firstDist = reg && reg.districts && reg.districts[0] ? reg.districts[0].code : null;
+        sendSettings({ region, district: firstDist });
+      } else {
+        sendSettings({ region, district: null });
+      }
+    });
+
+    $('setting-district').addEventListener('change', () => {
+      sendSettings({ district: $('setting-district').value || null });
+    });
+
+    ['setting-rounds', 'setting-hp', 'setting-duration', 'setting-countdown'].forEach((id) => {
+      $(id).addEventListener('change', () => {
+        sendSettings({
+          totalRounds: Number($('setting-rounds').value),
+          initialHp: Number($('setting-hp').value),
+          roundDurationSec: Number($('setting-duration').value),
+          guessCountdownSec: Number($('setting-countdown').value),
+        });
+      });
     });
 
     $('lobby-chat-form').addEventListener('submit', async (e) => {
@@ -769,11 +977,8 @@
 
     $('btn-submit-guess').addEventListener('click', submitCurrentGuess);
 
-    $('btn-toggle-pin-size').addEventListener('click', () => {
-      $('minimap-dock').classList.toggle('expanded');
-      if (state.minimap) {
-        setTimeout(() => state.minimap.invalidateSize(), 220);
-      }
+    document.querySelectorAll('.size-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setMinimapSize(btn.dataset.size));
     });
 
     $('btn-next-round').addEventListener('click', async () => {
@@ -793,12 +998,18 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.code === 'Space') {
-        const tag = (e.target && e.target.tagName) || '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         if (state.room && state.room.phase === 'ROUND_ACTIVE' && state.draftCoord) {
           e.preventDefault();
           submitCurrentGuess();
+        }
+      } else if (e.key === 'm' || e.key === 'M') {
+        if (state.room && (state.room.phase === 'ROUND_ACTIVE' || state.room.phase === 'ROUND_PREPARING')) {
+          const order = ['compact', 'medium', 'full'];
+          const next = order[(order.indexOf(state.mapSize) + 1) % order.length];
+          setMinimapSize(next);
         }
       }
     });
@@ -820,11 +1031,13 @@
       if (state.room) {
         switchView('view-game');
         $('mp-pano-loading').classList.add('visible');
+        $('mp-prepare-progress').textContent = 'Đang tìm ảnh 360°...';
       }
     });
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
+  document.addEventListener('DOMContentLoaded', async () => {
+    await loadRegionsMeta();
     initSocket();
     bindEvents();
   });

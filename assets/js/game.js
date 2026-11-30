@@ -1,395 +1,351 @@
 'use strict';
 
-var map;
-var resultmap;
-var markers = [];
-var guess_coordinates = [];
-var true_location = [];
+(function () {
+  const CARTO_TILES = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
 
-var accumulated_distance = 0;
-var current_name = '';
-var distance_from_guess = [];
-var check_count = 0;
+  const params = new URLSearchParams(window.location.search);
+  const regionCode = params.get('location') || 'HN';
+  const districtCode = params.get('district') || null;
 
-var choiceLocation = "HN"
+  const state = {
+    round: 0,
+    totalScore: 0,
+    excludeIds: [],
+    currentLocation: null,
+    guessCoord: null,
+    regionInfo: null,
+    districtInfo: null,
+    panoViewer: null,
+    map: null,
+    guessMarker: null,
+    resultMap: null,
+    mapSize: 'compact',
+  };
 
+  const $ = (id) => document.getElementById(id);
 
-const boundingBoxVN = {
-  HN:     [105.7700, 20.9600, 105.8800, 21.0500, 0.0008],  // Hà Nội
-  TPHCM:  [106.6200, 10.7100, 106.7500, 10.8300, 0.005],  // TP. Hồ Chí Minh
-  HUE:    [107.5200, 16.4200, 107.6500, 16.5100, 0.005],  // Huế
-  HP:     [106.6500, 20.8000, 106.7500, 20.9000, 0.05],  // Trung tâm Hải Phòng
-  ND:     [106.0000, 20.3500, 106.2500, 20.5000, 0.005],
-  DN:     [108.1700, 16.0000, 108.2500, 16.1000, 0.005],  // Đà Nẵng
-};
+  function showToast(msg, isError = false) {
+    const c = $('toast-container');
+    const el = document.createElement('div');
+    el.className = 'toast' + (isError ? ' error' : '');
+    el.textContent = msg;
+    c.appendChild(el);
+    setTimeout(() => el.remove(), 3000);
+  }
 
-var minLat = boundingBoxVN[choiceLocation][1];
-var maxLat = boundingBoxVN[choiceLocation][3];
-var minLong = boundingBoxVN[choiceLocation][0];
-var maxLong = boundingBoxVN[choiceLocation][2];      
-
-var delta = boundingBoxVN[choiceLocation][4];
-
-const accessToken = 'MLY|24113623194974280|5bf83fa202912f1cc3210b2cf968fb65';
-
-async function getRandomMapillaryImage() {
-  
-  // Generate a random point within the defined area
-  const randomLat = (Math.random() * (maxLat - minLat) + minLat);
-  const randomLng = (Math.random() * (maxLong - minLong) + minLong);
-
-  const radius = 50;
-  const limit = 50;
-  const url = `https://graph.mapillary.com/images?access_token=${accessToken}&fields=id,thumb_original_url,geometry,is_pano&lat=${randomLat.toFixed(6)}&lng=${randomLng.toFixed(6)}&radius=${radius}&limit=${limit}&is_pano=1`;
-
-  try {
-    console.log('Fetching panoramic image...');
-    const res = await fetch(url);
-    const data = await res.json();
-    if (data.data && data.data.length > 0 && data.data.some(img => img.is_pano)) {
-      // Filter for panoramic images first
-      const panoramicImages = data.data.filter(img => img.is_pano);
-      const image = panoramicImages.length > 0 ? panoramicImages[Math.floor(Math.random() * panoramicImages.length)] : data.data[0];
-      
-      console.log('Image fetched successfully');
-      return {
-        lat: image.geometry.coordinates[1],
-        lng: image.geometry.coordinates[0],
-        url: image.thumb_original_url,
-        id: image.id,
-        isPano: image.is_pano || false
-      };
-    } else {
-      console.log('No images found, retrying...');
-      return getRandomMapillaryImage();
+  function pointInPolygon(lat, lng, polygon) {
+    if (!Array.isArray(polygon) || polygon.length < 3) return true;
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+      const xi = polygon[i][0];
+      const yi = polygon[i][1];
+      const xj = polygon[j][0];
+      const yj = polygon[j][1];
+      const intersect =
+        yi > lng !== yj > lng &&
+        lat < ((xj - xi) * (lng - yi)) / (yj - yi + 1e-15) + xi;
+      if (intersect) inside = !inside;
     }
-  } catch (error) {
-    console.error('Error fetching image:', error);
-    // Show error in loading area
-    document.getElementById('pano').innerHTML = `
-      <div style="width:100%; height:400px; display:flex; justify-content:center; align-items:center; ">
-        <div style="text-align:center; color: #e74c3c;">
-          <div style="font-size: 18px; margin-bottom: 10px;">⚠️ Error loading image</div>
-          <div style="font-size: 14px;">Retrying...</div>
-        </div>
-      </div>
-    `;
-    // Retry after a short delay
-    setTimeout(() => getRandomMapillaryImage(), 2000);
+    return inside;
   }
-}
 
-function checkLibrariesLoaded() {
-  return new Promise((resolve) => {
-    const checkInterval = setInterval(() => {
-      if (window.L && window.PhotoSphereViewer) {
-        clearInterval(checkInterval);
-        resolve();
+  function haversineMeters(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  }
+
+  function calculateScore(distMeters, scaleMeters) {
+    if (distMeters <= 25) return 5000;
+    const safeScale = Math.max(1000, scaleMeters || 18000);
+    return Math.max(0, Math.min(5000, Math.round(5000 * Math.exp((-10 * distMeters) / safeScale))));
+  }
+
+  function formatDistance(meters) {
+    if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+    return `${Math.round(meters)} m`;
+  }
+
+  function destroyPano() {
+    if (state.panoViewer) {
+      try {
+        state.panoViewer.destroy();
+      } catch (_) {}
+      state.panoViewer = null;
+    }
+  }
+
+  function applyDistrictMask(map, district) {
+    if (!district || !Array.isArray(district.polygon)) return;
+    const worldRing = [
+      [90, -180],
+      [90, 180],
+      [-90, 180],
+      [-90, -180],
+    ];
+    L.polygon([worldRing, district.polygon], {
+      stroke: false,
+      fillColor: '#0c2340',
+      fillOpacity: 0.62,
+      interactive: false,
+    }).addTo(map);
+
+    const border = L.polygon(district.polygon, {
+      color: '#0284c7',
+      weight: 3,
+      fillOpacity: 0,
+      interactive: false,
+    }).addTo(map);
+
+    const bounds = border.getBounds();
+    map.fitBounds(bounds, { padding: [16, 16] });
+    map.setMaxBounds(bounds.pad(0.25));
+  }
+
+  function initMinimap() {
+    if (state.map) {
+      state.map.remove();
+      state.map = null;
+      state.guessMarker = null;
+    }
+    state.guessCoord = null;
+    $('check-btn').disabled = true;
+
+    const center = state.districtInfo
+      ? state.districtInfo.center
+      : state.regionInfo
+      ? state.regionInfo.center
+      : [21.0285, 105.8542];
+    const zoom = state.districtInfo ? 14 : state.regionInfo ? state.regionInfo.defaultZoom : 12;
+
+    const map = L.map('map', { attributionControl: false }).setView(center, zoom);
+    L.tileLayer(CARTO_TILES, { maxZoom: 19 }).addTo(map);
+
+    if (state.districtInfo) {
+      applyDistrictMask(map, state.districtInfo);
+    }
+
+    map.on('click', (e) => {
+      if (state.districtInfo && !pointInPolygon(e.latlng.lat, e.latlng.lng, state.districtInfo.polygon)) {
+        showToast(`Vui lòng chọn bên trong ${state.districtInfo.name}!`, true);
+        return;
       }
-    }, 100);
-  });
-}
 
-function showLoading() {
-  document.getElementById('pano').innerHTML = `
-    <div style="width:100%; height:400px; display:flex; justify-content:center; align-items:center; ">
-      <div style="text-align:center;">
-        <div style="border: 4px solid #f3f3f3; border-top: 4px solid #3498db; border-radius: 50%; width: 40px; height: 40px; animation: spin 2s linear infinite; margin: 0 auto 15px;"></div>
-        <div style="color: #666; font-size: 16px;">Loading image...</div>
-      </div>
-    </div>
-  `;
-  
-  // Add CSS animation for spinner
-  if (!document.getElementById('loading-styles')) {
-    const style = document.createElement('style');
-    style.id = 'loading-styles';
-    style.textContent = `
-      @keyframes spin {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
+      state.guessCoord = { lat: e.latlng.lat, lng: e.latlng.lng };
+      if (state.guessMarker) {
+        state.guessMarker.setLatLng(e.latlng);
+      } else {
+        state.guessMarker = L.marker(e.latlng).addTo(map);
       }
-    `;
-    document.head.appendChild(style);
+      $('check-btn').disabled = false;
+    });
+
+    state.map = map;
+    setTimeout(() => map.invalidateSize(), 120);
   }
-}
 
-function hideLoading() {
-  // Remove loading indicator
-  const panoElement = document.getElementById('pano');
-  if (panoElement && panoElement.innerHTML.includes('Loading image...')) {
-    panoElement.innerHTML = '';
-  }
-}
+  function mountPanorama(loc) {
+    const panoEl = $('pano');
+    const loadingEl = $('pano-loading');
+    destroyPano();
+    panoEl.innerHTML = '';
 
-function initialize() {
-  check_count = 0;
-  disableButton('check');
-  
-  // Show loading indicator
-  showLoading();
-
-  getRandomMapillaryImage().then(image => {
-    if (!image) return location.reload();
-    true_location = [image.lat, image.lng];
-    current_name = "VIET NAM";
-    document.getElementById('pano').innerHTML = ""; // Clear any existing content
+    const showFallbackImg = (url) => {
+      loadingEl.classList.remove('visible');
+      panoEl.innerHTML = `<img src="${url}" alt="Ảnh đường phố" style="width:100%;height:100%;object-fit:cover;" />`;
+    };
 
     try {
       if (window.PhotoSphereViewer && window.PhotoSphereViewer.Viewer) {
-        // Hide loading before initializing viewer
-        hideLoading();
-        
-        const viewer = new PhotoSphereViewer.Viewer({
-          container: document.getElementById('pano'),
-          panorama: image.url,
+        const viewer = new window.PhotoSphereViewer.Viewer({
+          container: panoEl,
+          panorama: loc.imageUrl,
           loadingImg: null,
           defaultYaw: 0,
           defaultZoomLvl: -96,
-          navbar: [
-            'zoom',
-            'fullscreen'
-          ],
+          navbar: ['zoom', 'fullscreen'],
           mousewheel: true,
           touchmoveTwoFingers: true,
         });
-        
-        // Add event listeners for loading states
-        viewer.addEventListener('ready', () => {
-          console.log('Photo Sphere Viewer loaded successfully');
-        });
-        
+
         viewer.addEventListener('panorama-loaded', () => {
-          console.log('Panorama image loaded');
+          loadingEl.classList.remove('visible');
         });
-        
-        viewer.addEventListener('panorama-error', (error) => {
-          console.error('Error loading panorama:', error);
-          // Fallback to regular image on panorama load error
-          hideLoading();
-          document.getElementById('pano').innerHTML = `<img src="${image.url}" style="width:100%; height:100%; object-fit:cover; border-radius:10px;" />`;
+
+        viewer.addEventListener('panorama-error', () => {
+          destroyPano();
+          showFallbackImg(loc.fallbackUrl || loc.imageUrl);
         });
-        
+
+        state.panoViewer = viewer;
       } else {
-        console.warn('PhotoSphereViewer not available, using fallback image');
-        hideLoading();
-        document.getElementById('pano').innerHTML = `<img src="${image.url}" style="width:100%; height:100%; object-fit:cover; border-radius:10px;" />`;
+        showFallbackImg(loc.imageUrl);
       }
-    } catch (error) {
-      console.error('Error initializing Photo Sphere Viewer:', error);
-      // Fallback to regular image
-      hideLoading();
-      document.getElementById('pano').innerHTML = `<img src="${image.url}" style="width:100%; height:100%; object-fit:cover; border-radius:10px;" />`;
+    } catch (_) {
+      showFallbackImg(loc.imageUrl);
+    }
+  }
+
+  async function startRound() {
+    $('result-modal').classList.remove('open');
+    $('pano-loading').classList.add('visible');
+
+    state.round += 1;
+    $('hud-round').textContent = `Vòng ${state.round}`;
+    initMinimap();
+
+    const qs = new URLSearchParams({
+      region: regionCode,
+      exclude: state.excludeIds.slice(-40).join(','),
+    });
+    if (districtCode) qs.set('district', districtCode);
+
+    try {
+      const res = await fetch('/api/location?' + qs.toString());
+      const data = await res.json();
+      if (!data.ok || !data.location) {
+        throw new Error(data.error || 'Không tải được địa điểm.');
+      }
+      state.currentLocation = data.location;
+      state.excludeIds.push(data.location.id);
+      mountPanorama(data.location);
+    } catch (err) {
+      $('pano-loading').classList.remove('visible');
+      showToast(err.message, true);
+    }
+  }
+
+  function submitGuess() {
+    if (!state.guessCoord || !state.currentLocation) return;
+    $('check-btn').disabled = true;
+
+    const trueLoc = state.currentLocation;
+    const distMeters = haversineMeters(
+      state.guessCoord.lat,
+      state.guessCoord.lng,
+      trueLoc.lat,
+      trueLoc.lng
+    );
+    const scaleMeters = state.districtInfo
+      ? state.districtInfo.scaleMeters
+      : trueLoc.scaleMeters || 18000;
+    const pts = calculateScore(distMeters, scaleMeters);
+    state.totalScore += pts;
+
+    $('hud-score').textContent = `${state.totalScore.toLocaleString()} điểm`;
+    $('result-distance').textContent = formatDistance(distMeters);
+    $('result-points').textContent = `+${pts.toLocaleString()}`;
+    $('result-modal').classList.add('open');
+
+    if (state.resultMap) {
+      state.resultMap.remove();
+      state.resultMap = null;
     }
 
+    const rMap = L.map('result-map', { attributionControl: false }).setView(
+      [trueLoc.lat, trueLoc.lng],
+      13
+    );
+    L.tileLayer(CARTO_TILES, { maxZoom: 19 }).addTo(rMap);
 
-    map = L.map('map').setView([(minLat + maxLat) / 2, (minLong + maxLong) / 2], 10);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-    }).addTo(map);
+    if (state.districtInfo) {
+      applyDistrictMask(rMap, state.districtInfo);
+    }
 
-    map.on('click', function(e) {
-      deleteMarkers();
-      guess_coordinates = [e.latlng.lat, e.latlng.lng];
-      const marker = L.marker(e.latlng).addTo(map);
-      markers.push(marker);
-      if (check_count === 0) {
-        enableButton('check');
-        check_count += 1;
+    const trueMarker = L.circleMarker([trueLoc.lat, trueLoc.lng], {
+      radius: 9,
+      color: '#ffffff',
+      weight: 3,
+      fillColor: '#10b981',
+      fillOpacity: 1,
+    })
+      .addTo(rMap)
+      .bindPopup('Đáp án thật');
+
+    const guessMarker = L.circleMarker([state.guessCoord.lat, state.guessCoord.lng], {
+      radius: 8,
+      color: '#ffffff',
+      weight: 2.5,
+      fillColor: '#0284c7',
+      fillOpacity: 1,
+    })
+      .addTo(rMap)
+      .bindPopup('Vị trí bạn chọn');
+
+    L.polyline(
+      [
+        [trueLoc.lat, trueLoc.lng],
+        [state.guessCoord.lat, state.guessCoord.lng],
+      ],
+      { color: '#0284c7', weight: 3, dashArray: '6, 6' }
+    ).addTo(rMap);
+
+    const group = L.featureGroup([trueMarker, guessMarker]);
+    rMap.fitBounds(group.getBounds().pad(0.25));
+    state.resultMap = rMap;
+    setTimeout(() => rMap.invalidateSize(), 150);
+  }
+
+  function setMinimapSize(size) {
+    state.mapSize = size;
+    const dock = $('minimap-dock');
+    dock.classList.remove('size-medium', 'size-full');
+    if (size === 'medium') dock.classList.add('size-medium');
+    if (size === 'full') dock.classList.add('size-full');
+
+    document.querySelectorAll('.size-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.size === size);
+    });
+
+    if (state.map) {
+      setTimeout(() => state.map.invalidateSize(), 220);
+    }
+  }
+
+  async function boot() {
+    try {
+      const res = await fetch('/api/regions');
+      const data = await res.json();
+      if (data && Array.isArray(data.regions)) {
+        state.regionInfo = data.regions.find((r) => r.code === regionCode) || data.regions[0];
+        if (districtCode && state.regionInfo && Array.isArray(state.regionInfo.districts)) {
+          state.districtInfo =
+            state.regionInfo.districts.find((d) => d.code === districtCode) || null;
+        }
+      }
+    } catch (_) {}
+
+    $('hud-region').textContent = state.districtInfo
+      ? `${state.districtInfo.name} • ${state.regionInfo.name}`
+      : state.regionInfo
+      ? state.regionInfo.name
+      : regionCode;
+
+    $('check-btn').addEventListener('click', submitGuess);
+    $('next-round-btn').addEventListener('click', startRound);
+
+    document.querySelectorAll('.size-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setMinimapSize(btn.dataset.size));
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' && state.guessCoord && !$('result-modal').classList.contains('open')) {
+        e.preventDefault();
+        submitGuess();
+      } else if (e.key === 'm' || e.key === 'M') {
+        const order = ['compact', 'medium', 'full'];
+        const next = order[(order.indexOf(state.mapSize) + 1) % order.length];
+        setMinimapSize(next);
       }
     });
-  }).catch(error => {
-    console.error('Error in initialize function:', error);
-    document.getElementById('pano').innerHTML = `
-      <div style="width:100%; height:400px; display:flex; justify-content:center; align-items:center;">
-        <div style="text-align:center; color: #e74c3c;">
-          <div style="font-size: 18px; margin-bottom: 10px;">⚠️ Failed to load</div>
-          <button onclick="location.reload()" style="padding: 8px 16px; background: #3498db; color: white; border: none; border-radius: 5px; cursor: pointer;">Retry</button>
-        </div>
-      </div>
-    `;
-  });
-}
 
-function clearMarkers() {
-  for (let i = 0; i < markers.length; i++) {
-    map.removeLayer(markers[i]);
+    startRound();
   }
-  markers = [];
-}
 
-function deleteMarkers() {
-  clearMarkers();
-}
-
-function continueGame() {
-  var resModal = new bootstrap.Modal(document.getElementById('resultModal'));
-  resModal.hide();
-  location.reload();
-}
-
-function check() {
-  distance_from_guess = [];
-  var guess_error = distance(guess_coordinates[0], guess_coordinates[1], true_location[0], true_location[1], 'M');
-  accumulated_distance += parseFloat(guess_error);
-  distance_from_guess = guess_error;
-
-  showResultModal(distance_from_guess);
-
-  disableButton('check');
-}
-
-function distance(lat1, lon1, lat2, lon2, unit) {
-  if ((lat1 == lat2) && (lon1 == lon2)) {
-    return 0;
-  } else {
-    var radlat1 = Math.PI * lat1 / 180;
-    var radlat2 = Math.PI * lat2 / 180;
-    var theta = lon1 - lon2;
-    var radtheta = Math.PI * theta / 180;
-    var dist = Math.sin(radlat1) * Math.sin(radlat2) +
-               Math.cos(radlat1) * Math.cos(radlat2) * Math.cos(radtheta);
-
-    if (dist > 1) dist = 1;
-
-    dist = Math.acos(dist);
-    dist = dist * 180 / Math.PI;
-    dist = dist * 60 * 1.1515;
-
-    if (unit == "K") dist = dist * 1.609344;
-    if (unit == "N") dist = dist * 0.8684;
-
-    dist = dist * 1609.34;
-    return dist.toFixed(1);
-  }
-}
-
-function display_location() {
-  const scoreText = document.getElementById("score");
-  if (distance_from_guess > 1000)
-    scoreText.innerHTML = `Hmm! Your distance is ${distance_from_guess}m away.`;
-  else if (distance_from_guess > 200)
-    scoreText.innerHTML = `Good job! Your distance is ${distance_from_guess}m away.`;
-  else
-    scoreText.innerHTML = `Excellent! Your distance is ${distance_from_guess}m away.`;
-}
-
-function disableButton(id) {
-  document.getElementById(id).disabled = true;
-}
-
-function enableButton(id) {
-  document.getElementById(id).disabled = false;
-}
-
-function showResultModal(distanceKm) {
-  const modal = document.getElementById("resultModal");
-  const scoreText = document.getElementById("resultText");
-  const distanceText = document.getElementById("distance-guess");
-
-  if (distance_from_guess > 1000)
-    distanceText.innerHTML = `${(distance_from_guess / 1000).toFixed(2)} KM`;
-  else 
-    distanceText.innerHTML = `${distance_from_guess} M`;
-  // Update the score text
-  if (distance_from_guess > 1000)
-    scoreText.innerHTML = `Hmm! Nice try.`;
-  else if (distance_from_guess > 200)
-    scoreText.innerHTML = `Good job!`;
-  else
-    scoreText.innerHTML = `Excellent!`;
-  
-  // Show the modal
-  modal.style.display = "block";
-  
-  // Create the result map
-  createResultMap();
-}
-
-function createResultMap() {
-  // Clear any existing map
-  const resultContainer = document.getElementById('result');
-  resultContainer.innerHTML = '';
-  
-  var result_map = L.map('result').setView(true_location, 12);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-  }).addTo(result_map);
-
-  // Invalidate map size to ensure proper rendering
-  setTimeout(() => {
-    result_map.invalidateSize();
-  }, 100);
-
-  const true_marker = L.marker(true_location, {
-    icon: L.icon({
-      iconUrl: 'https://maps.google.com/mapfiles/ms/icons/green-dot.png',
-      iconSize: [32, 32],
-    })
-  }).addTo(result_map).bindPopup(current_name);
-
-  const guess_marker = L.marker(guess_coordinates, {
-    icon: L.icon({
-      iconUrl: 'https://maps.google.com/mapfiles/ms/icons/red-dot.png',
-      iconSize: [32, 32],
-    })
-  }).addTo(result_map).bindPopup("Your Guess");
-
-  const polyline = L.polyline([true_location, guess_coordinates], { color: 'blue', dashArray: '5, 10' }).addTo(result_map);
-
-  // Fit map to show both markers
-  const group = new L.featureGroup([true_marker, guess_marker]);
-  result_map.fitBounds(group.getBounds().pad(0.1));
-}
-
-function closeResultModal() {
-  document.getElementById("resultModal").style.display = "none";
-}
-
-
-function nextRound() {
-  closeResultModal();
-  // Logic để reset game hoặc sang round tiếp theo
-  location.reload();
-}
-
-function goBack() {
-  // Logic để quay lại trang chính hoặc trang lựa chọn
-  window.location.href = '/';
-}
-
-
-function showDonateModal() {
-  const modal = document.getElementById("donateModal");
-
-  // Show the modal
-  modal.style.display = "block";
-
-}
-
-function closeDonate() {
-  const modal = document.getElementById("donateModal");
-  // Hide the modal
-  modal.style.display = "none";
-  // Optionally, you can reset the game or perform other actions
-}
-
-
-window.onload = function () {
-  // Get location parameter from URL before initializing
-  const params = new URLSearchParams(window.location.search);
-  const locationParam = params.get("location");
-  if (locationParam) {
-    choiceLocation = locationParam;
-  }
-  minLat = boundingBoxVN[choiceLocation][1];
-  maxLat = boundingBoxVN[choiceLocation][3];
-  minLong = boundingBoxVN[choiceLocation][0];
-  maxLong = boundingBoxVN[choiceLocation][2];      
-  delta = boundingBoxVN[choiceLocation][4];
-  
-  checkLibrariesLoaded().then(() => {
-    initialize();
-  });
-};
-
+  document.addEventListener('DOMContentLoaded', boot);
+})();

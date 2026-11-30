@@ -1,37 +1,25 @@
-# ViGuessr Multiplayer (Party Room & 1v1 Duels)
+# VNGUESSR — Đoán Địa Điểm Việt Nam (Chơi đơn & Multiplayer)
 
-Phiên bản nâng cấp Multiplayer realtime từ mã nguồn mở chính chủ [**luuvanduc1999/viguessr**](https://github.com/luuvanduc1999/viguessr) (tác giả: Đức Lưu Văn), giữ nguyên cơ chế ảnh 360° **Mapillary + PhotoSphereViewer** và bản đồ **Leaflet / OpenStreetMap**.
+Nâng cấp từ mã nguồn mở [**luuvanduc1999/viguessr**](https://github.com/luuvanduc1999/viguessr) (tác giả: Đức Lưu Văn).
 
-## Tính năng mới
-- **Chơi đơn (Singleplayer):** Giữ nguyên toàn bộ luồng gốc tại `index.html` và `game.html?location=HN`.
-- **Party Room (2–16 người):** Tạo phòng lấy mã 6 ký tự / link mời, chọn khu vực (`HN`, `TPHCM`, `DN`, `HUE`, `HP`, `ND`, hoặc `Toàn Việt Nam`), tùy chỉnh số vòng & thời gian, bảng điểm từng vòng và tổng kết chung cuộc.
-- **1v1 Duels (Đấu tay đôi chuẩn GeoGuessr):**
-  - Máu khởi điểm `6000 HP` (có thể chọn `4000 / 6000 / 10000 HP`).
-  - Người đầu tiên chốt đáp án kích hoạt đồng hồ đếm ngược **15 giây** cho đối thủ.
-  - Từ vòng 5 trở đi tăng hệ số nhân sát thương (`x1.5`, `x2.0`, `x2.5`, ...).
-- **Chống gian lận cơ bản:** Server gọi Mapillary và giữ kín tọa độ đáp án (`lat, lng`) cho tới khi vòng kết thúc.
+## Tính năng
+- **Trang chủ Split-Screen:** Chia đôi trực tiếp giữa **Chơi đơn** và **Chơi Multiplayer**, tông màu xanh dương nhạt, hỗ trợ đầy đủ tiếng Việt (`Chakra Petch` + `Be Vietnam Pro`).
+- **Chế độ Chọn Quận:** Ngoài chọn Thành phố, có thể chọn cụ thể từng Quận (Hà Nội, TP.HCM, Đà Nẵng, Hải Phòng, Huế, Nam Định); hệ thống chỉ lấy ảnh 360° bên trong ranh giới quận, làm tối phần ngoài quận và khóa vùng chọn trên bản đồ.
+- **Multiplayer Realtime:**
+  - **Party Room (2–16 người)** & **1v1 Duels (6000 HP, nhân sát thương x1.5+ từ vòng 5, đếm ngược 15s)**.
+  - **Đồng bộ tải bản đồ (`ROUND_PREPARING`):** Cả phòng chờ nhau tải xong ảnh 360° mới bắt đầu đếm giờ (kèm timeout an toàn 20 giây).
+  - **Minimap phóng to 3 mức:** Nhỏ / Vừa / Toàn chiều ngang giống GeoGuessr (phím tắt `M`).
+- **Tối ưu chịu tải (100–1.000 CCU):** Pano Pool Cache, ưu tiên ảnh `thumb_2048_url`, rate-limit chống spam kết nối/tạo phòng/chat, dùng map tile CARTO Voyager.
 
-## Chạy trên máy cá nhân (Local)
+## Biến môi trường tùy chọn (Production)
+- `MAPILLARY_TOKEN`: Mapillary Access Token riêng của bạn (khuyến nghị khi mở public).
+- `ALLOWED_ORIGINS`: Danh sách domain được phép kết nối WebSocket (cách nhau bởi dấu phẩy).
+- `PORT`: Cổng chạy server (mặc định `3000`).
+
+## Chạy local & kiểm thử
 
 ```powershell
 npm install
+npm test
 npm start
 ```
-
-Mở trình duyệt tại: `http://localhost:3000/multiplayer.html`  
-(Có thể mở nhiều tab hoặc các thiết bị cùng mạng Wi-Fi để test chơi cùng nhau.)
-
-Chạy kiểm thử tự động:
-
-```powershell
-npm test
-```
-
-## Deploy miễn phí (0đ) lên Render để chơi online với bạn bè
-1. Đẩy thư mục dự án này lên một repository GitHub của bạn.
-2. Đăng nhập [Render.com](https://render.com) bằng GitHub → chọn **New +** → **Blueprint** (hoặc **Web Service**).
-3. Chọn repo vừa tạo — Render sẽ tự đọc `render.yaml` (`npm install` / `npm start`, gói **Free**).
-4. Đợi ~1–2 phút deploy xong, Render sẽ cấp link dạng `https://viguessr-multiplayer.onrender.com/multiplayer.html`.
-5. Gửi link đó cho bạn bè để tạo phòng và chơi cùng nhau!
-
-> **Lưu ý gói Free của Render:** Nếu không có ai chơi trong 15 phút, server sẽ tự tạm nghỉ để tiết kiệm tài nguyên; lượt mở lại đầu tiên sẽ mất ~30–50 giây để server khởi động lại, sau đó chơi mượt bình thường.

@@ -4,22 +4,49 @@ const http = require('http');
 const path = require('path');
 const express = require('express');
 const { Server } = require('socket.io');
-const { getRegionsList } = require('./locations');
+const {
+  getRegionsList,
+  getRegionInfo,
+  fetchMapillaryLocation,
+} = require('./locations');
+const { getDistrict } = require('./districts');
 const { RoomManager } = require('./roomManager');
+const { RateLimiter, getClientIp } = require('./rateLimit');
+
+function parseAllowedOrigins() {
+  const raw = process.env.ALLOWED_ORIGINS;
+  if (!raw || !raw.trim()) return false;
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 function createServer(options = {}) {
   const app = express();
+  app.set('trust proxy', 1);
+
   const httpServer = http.createServer(app);
   const io = new Server(httpServer, {
-    cors: { origin: false },
+    cors: { origin: parseAllowedOrigins() },
   });
 
+  const rateLimiter = new RateLimiter();
+  const activeSocketsByIp = new Map();
+  const locationFetcher = options.locationProvider || fetchMapillaryLocation;
+
   const roomManager = new RoomManager({
-    locationProvider: options.locationProvider,
+    locationProvider: locationFetcher,
     nowFn: options.nowFn,
     scheduleFn: options.scheduleFn,
     cancelScheduleFn: options.cancelScheduleFn,
     emptyRoomGraceMs: options.emptyRoomGraceMs,
+    prepareTimeoutMs: options.prepareTimeoutMs,
+    maxRooms: options.maxRooms,
+    onRoundActivated: (code, state) => {
+      io.to(code).emit('round:started', state);
+      io.to(code).emit('room:state', state);
+    },
     onRoundFinished: (code, result) => {
       io.to(code).emit('round:result', result.roundSummary);
       if (result.isMatchOver) {
@@ -44,6 +71,50 @@ function createServer(options = {}) {
     res.json({ regions: getRegionsList() });
   });
 
+  app.get('/api/location', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!options.disableRateLimit) {
+      const rl = rateLimiter.check(`loc:${ip}`, 40, 60 * 1000);
+      if (!rl.allowed) {
+        return res.status(429).json({
+          ok: false,
+          error: 'Bạn thao tác quá nhanh, vui lòng đợi vài giây.',
+        });
+      }
+    }
+
+    const region = String(req.query.region || 'HN').trim();
+    const districtCode = req.query.district ? String(req.query.district).trim() : null;
+    const excludeRaw = String(req.query.exclude || '').trim();
+    const excludeIds = new Set(
+      excludeRaw
+        ? excludeRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(-60)
+        : []
+    );
+
+    try {
+      const loc = await locationFetcher(region, excludeIds, { districtCode });
+      const district = districtCode ? getDistrict(districtCode) : null;
+      const regionInfo = getRegionInfo(loc.cityCode || region);
+      return res.json({
+        ok: true,
+        location: {
+          ...loc,
+          scaleMeters: district ? district.scaleMeters : regionInfo.scaleMeters,
+        },
+      });
+    } catch (err) {
+      return res.status(503).json({
+        ok: false,
+        error: err && err.message ? err.message : 'Không tải được địa điểm.',
+      });
+    }
+  });
+
   function replyOk(ack, data) {
     if (typeof ack === 'function') ack({ ok: true, data });
   }
@@ -53,9 +124,29 @@ function createServer(options = {}) {
     if (typeof ack === 'function') ack({ ok: false, error: message });
   }
 
+  io.use((socket, next) => {
+    if (options.disableRateLimit) return next();
+    const ip = getClientIp(socket);
+    const current = activeSocketsByIp.get(ip) || 0;
+    if (current >= 15) {
+      return next(new Error('Quá nhiều kết nối từ địa chỉ IP của bạn.'));
+    }
+    activeSocketsByIp.set(ip, current + 1);
+    socket.data.clientIp = ip;
+    return next();
+  });
+
   io.on('connection', (socket) => {
+    const ip = socket.data.clientIp || getClientIp(socket);
+
     socket.on('room:create', (payload = {}, ack) => {
       try {
+        if (!options.disableRateLimit) {
+          const rl = rateLimiter.check(`create:${ip}`, 10, 60 * 1000);
+          if (!rl.allowed) {
+            throw new Error('Bạn tạo phòng quá nhanh, vui lòng đợi ít giây.');
+          }
+        }
         const res = roomManager.createRoom({
           socketId: socket.id,
           name: payload.name,
@@ -101,7 +192,7 @@ function createServer(options = {}) {
         io.to(code).emit('round:loading', { roundNumber: 1 });
         const { state } = await roomManager.startMatch(code, socket.id);
         replyOk(ack, state);
-        io.to(state.code).emit('round:started', state);
+        io.to(state.code).emit('round:preparing', state);
         io.to(state.code).emit('room:state', state);
       } catch (err) {
         const code = String(payload.code || '').trim().toUpperCase();
@@ -109,6 +200,27 @@ function createServer(options = {}) {
         if (fallbackState) {
           io.to(code).emit('room:state', fallbackState);
         }
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('game:client_ready', (payload = {}, ack) => {
+      try {
+        const res = roomManager.markClientReady(payload.code, socket.id);
+        replyOk(ack, res);
+        if (res.ignored) return;
+        const code = res.state.code;
+        if (res.activated) {
+          io.to(code).emit('round:started', res.state);
+          io.to(code).emit('room:state', res.state);
+        } else {
+          io.to(code).emit('round:ready_progress', {
+            readyCount: res.readyCount,
+            totalCount: res.totalCount,
+          });
+          io.to(code).emit('room:state', res.state);
+        }
+      } catch (err) {
         replyErr(ack, err);
       }
     });
@@ -165,7 +277,7 @@ function createServer(options = {}) {
         io.to(code).emit('round:loading', {});
         const { state } = await roomManager.nextRound(code, socket.id);
         replyOk(ack, state);
-        io.to(state.code).emit('round:started', state);
+        io.to(state.code).emit('round:preparing', state);
         io.to(state.code).emit('room:state', state);
       } catch (err) {
         const code = String(payload.code || '').trim().toUpperCase();
@@ -189,6 +301,12 @@ function createServer(options = {}) {
 
     socket.on('room:chat', (payload = {}, ack) => {
       try {
+        if (!options.disableRateLimit) {
+          const rl = rateLimiter.check(`chat:${socket.id}`, 20, 60 * 1000);
+          if (!rl.allowed) {
+            throw new Error('Bạn nhắn quá nhanh, vui lòng chậm lại.');
+          }
+        }
         const msg = roomManager.addChatMessage(payload.code, socket.id, payload.text);
         const code = String(payload.code || '').trim().toUpperCase();
         replyOk(ack, msg);
@@ -215,6 +333,11 @@ function createServer(options = {}) {
     });
 
     socket.on('disconnect', () => {
+      if (!options.disableRateLimit && socket.data.clientIp) {
+        const prev = activeSocketsByIp.get(socket.data.clientIp) || 1;
+        if (prev <= 1) activeSocketsByIp.delete(socket.data.clientIp);
+        else activeSocketsByIp.set(socket.data.clientIp, prev - 1);
+      }
       const info = roomManager.handleDisconnect(socket.id);
       if (info && !info.deleted && info.state) {
         io.to(info.code).emit('room:state', info.state);
@@ -241,6 +364,7 @@ function createServer(options = {}) {
   }
 
   async function close() {
+    rateLimiter.destroy();
     roomManager.destroy();
     await new Promise((resolve) => io.close(() => resolve()));
     if (httpServer.listening) {
@@ -255,7 +379,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
   const server = createServer();
   server.start(port).then((info) => {
-    console.log(`ViGuessr Multiplayer server listening on http://localhost:${info.port}`);
+    console.log(`VNGUESSR server đang chạy tại http://localhost:${info.port}`);
   });
 }
 

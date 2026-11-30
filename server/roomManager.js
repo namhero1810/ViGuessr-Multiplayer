@@ -2,25 +2,26 @@
 
 const crypto = require('crypto');
 const { fetchMapillaryLocation, getRegionInfo, REGIONS } = require('./locations');
+const { getDistrict, pointInPolygon } = require('./districts');
 const { haversineMeters, calculateScore, getDuelsMultiplier, resolveDuelsRound } = require('./scoring');
 
 const PLAYER_COLORS = [
-  '#FF4D4F', // Red
-  '#3B82F6', // Blue
+  '#EF4444', // Red
+  '#0284C7', // Sky Blue
   '#F59E0B', // Amber
   '#10B981', // Emerald
-  '#A855F7', // Purple
+  '#8B5CF6', // Violet
   '#EC4899', // Pink
   '#06B6D4', // Cyan
   '#F97316', // Orange
-  '#84CC16', // Lime
-  '#6366F1', // Indigo
-  '#14B8A6', // Teal
+  '#65A30D', // Lime
+  '#4F46E5', // Indigo
+  '#0D9488', // Teal
   '#E11D48', // Rose
-  '#8B5CF6', // Violet
-  '#0EA5E9', // Sky
-  '#D946EF', // Fuchsia
-  '#EAB308', // Yellow
+  '#7C3AED', // Purple
+  '#0EA5E9', // Light Blue
+  '#C026D3', // Fuchsia
+  '#CA8A04', // Yellow
 ];
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -44,7 +45,7 @@ function sanitizeName(name) {
     .trim()
     .replace(/\s+/g, ' ')
     .slice(0, 20);
-  return cleaned || `Player-${Math.floor(100 + Math.random() * 900)}`;
+  return cleaned || `Người chơi-${Math.floor(100 + Math.random() * 900)}`;
 }
 
 function isValidCoord(coord) {
@@ -67,11 +68,14 @@ class RoomManager {
     this.nowFn = options.nowFn || (() => Date.now());
     this.scheduleFn = options.scheduleFn || ((fn, ms) => setTimeout(fn, ms));
     this.cancelScheduleFn = options.cancelScheduleFn || ((id) => clearTimeout(id));
+    this.onRoundActivated = options.onRoundActivated || null;
     this.onRoundFinished = options.onRoundFinished || null;
     this.emptyRoomGraceMs = options.emptyRoomGraceMs ?? 30000;
+    this.prepareTimeoutMs = options.prepareTimeoutMs ?? 20000;
+    this.maxRooms = options.maxRooms ?? 500;
 
     this.rooms = new Map();
-    this.socketToRoom = new Map(); // socketId -> { code, playerId }
+    this.socketToRoom = new Map();
   }
 
   destroy() {
@@ -83,6 +87,10 @@ class RoomManager {
   }
 
   _clearRoomTimers(room) {
+    if (room.prepareTimer) {
+      this.cancelScheduleFn(room.prepareTimer);
+      room.prepareTimer = null;
+    }
     if (room.roundTimer) {
       this.cancelScheduleFn(room.roundTimer);
       room.roundTimer = null;
@@ -102,6 +110,10 @@ class RoomManager {
   }
 
   createRoom({ socketId, name, token }) {
+    if (this.rooms.size >= this.maxRooms) {
+      throw new Error('Máy chủ hiện đang đầy phòng, vui lòng thử lại sau ít phút.');
+    }
+
     this.leaveCurrentRoom(socketId);
 
     const code = generateRoomCode(this.rooms);
@@ -130,6 +142,7 @@ class RoomManager {
       settings: {
         mode: 'party',
         region: 'HN',
+        district: null,
         totalRounds: 5,
         roundDurationSec: 60,
         guessCountdownSec: 15,
@@ -141,12 +154,15 @@ class RoomManager {
       usedImageIds: new Set(),
       currentLocation: null,
       prefetchedLocationPromise: null,
+      readyPlayerIds: new Set(),
+      prepareEndsAt: null,
       roundStartedAt: null,
       roundEndsAt: null,
       countdownTriggeredBy: null,
       countdownTriggeredAt: null,
       roundHistory: [],
       chatMessages: [],
+      prepareTimer: null,
       roundTimer: null,
       cleanupTimer: null,
       matchWinnerId: null,
@@ -175,7 +191,6 @@ class RoomManager {
       room.cleanupTimer = null;
     }
 
-    // Check reconnect by token first
     if (token) {
       for (const existing of room.players.values()) {
         if (existing.token === token) {
@@ -279,7 +294,27 @@ class RoomManager {
     }
 
     if (typeof patch.region === 'string' && REGIONS[patch.region]) {
+      if (patch.region !== next.region) {
+        next.district = null;
+      }
       next.region = patch.region;
+    }
+
+    if (patch.district !== undefined) {
+      if (patch.district === null || patch.district === '') {
+        next.district = null;
+      } else {
+        const d = getDistrict(patch.district);
+        if (d && d.cityCode === next.region) {
+          next.district = d.code;
+        } else {
+          next.district = null;
+        }
+      }
+    }
+
+    if (next.region === 'ALL') {
+      next.district = null;
     }
 
     if (patch.totalRounds !== undefined) {
@@ -330,10 +365,10 @@ class RoomManager {
     const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
     if (room.settings.mode === 'duels') {
       if (connectedPlayers.length !== 2) {
-        throw new Error('Chế độ 1v1 Duels cần đúng 2 người chơi đang kết nối.');
+        throw new Error('Phòng 1v1 Duels cần đúng 2 người chơi để bắt đầu.');
       }
     } else if (connectedPlayers.length < 2) {
-      throw new Error('Cần ít nhất 2 người chơi để bắt đầu Party Room.');
+      throw new Error('Phòng cần ít nhất 2 người chơi để bắt đầu.');
     }
 
     room.phase = 'LOADING_ROUND';
@@ -384,7 +419,11 @@ class RoomManager {
 
     if (!location) {
       try {
-        location = await this.locationProvider(room.settings.region, room.usedImageIds);
+        location = await this.locationProvider(
+          room.settings.region,
+          room.usedImageIds,
+          { districtCode: room.settings.district }
+        );
       } catch (err) {
         room.phase = room.roundNumber === 0 ? 'LOBBY' : 'ROUND_RESULT';
         throw err;
@@ -394,11 +433,10 @@ class RoomManager {
     room.roundNumber += 1;
     room.usedImageIds.add(String(location.id));
     room.currentLocation = location;
-    room.phase = 'ROUND_ACTIVE';
-
-    const now = this.nowFn();
-    room.roundStartedAt = now;
-    room.roundEndsAt = now + room.settings.roundDurationSec * 1000;
+    room.phase = 'ROUND_PREPARING';
+    room.readyPlayerIds = new Set();
+    room.roundStartedAt = null;
+    room.roundEndsAt = null;
     room.countdownTriggeredBy = null;
     room.countdownTriggeredAt = null;
 
@@ -409,6 +447,84 @@ class RoomManager {
       p.lockedAt = null;
     }
 
+    const now = this.nowFn();
+    room.prepareEndsAt = now + this.prepareTimeoutMs;
+    room.prepareTimer = this.scheduleFn(() => {
+      const state = this._activatePreparedRound(room);
+      if (state && typeof this.onRoundActivated === 'function') {
+        this.onRoundActivated(room.code, state);
+      }
+    }, this.prepareTimeoutMs);
+
+    // Background prefetch for the following round
+    const shouldPrefetch =
+      room.settings.mode === 'duels' || room.roundNumber < room.settings.totalRounds;
+    if (shouldPrefetch) {
+      room.prefetchedLocationPromise = Promise.resolve()
+        .then(() =>
+          this.locationProvider(room.settings.region, room.usedImageIds, {
+            districtCode: room.settings.district,
+          })
+        )
+        .catch(() => null);
+    }
+
+    return {
+      state: this.getPublicRoomState(room.code),
+    };
+  }
+
+  markClientReady(code, socketId) {
+    const { room, player } = this._requireMember(code, socketId);
+    if (room.phase !== 'ROUND_PREPARING') {
+      return {
+        activated: false,
+        ignored: true,
+        state: this.getPublicRoomState(room.code),
+      };
+    }
+
+    room.readyPlayerIds.add(player.id);
+    const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
+    const allReady =
+      connectedPlayers.length > 0 &&
+      connectedPlayers.every((p) => room.readyPlayerIds.has(p.id));
+
+    if (allReady) {
+      const state = this._activatePreparedRound(room);
+      return {
+        activated: true,
+        readyCount: connectedPlayers.length,
+        totalCount: connectedPlayers.length,
+        state,
+      };
+    }
+
+    const readyCount = connectedPlayers.filter((p) => room.readyPlayerIds.has(p.id)).length;
+    return {
+      activated: false,
+      readyCount,
+      totalCount: connectedPlayers.length,
+      state: this.getPublicRoomState(room.code),
+    };
+  }
+
+  _activatePreparedRound(room) {
+    if (!room || room.phase !== 'ROUND_PREPARING') {
+      return null;
+    }
+
+    if (room.prepareTimer) {
+      this.cancelScheduleFn(room.prepareTimer);
+      room.prepareTimer = null;
+    }
+    room.prepareEndsAt = null;
+    room.phase = 'ROUND_ACTIVE';
+
+    const now = this.nowFn();
+    room.roundStartedAt = now;
+    room.roundEndsAt = now + room.settings.roundDurationSec * 1000;
+
     room.roundTimer = this.scheduleFn(() => {
       const result = this.finishRound(room.code);
       if (result && typeof this.onRoundFinished === 'function') {
@@ -416,18 +532,15 @@ class RoomManager {
       }
     }, room.settings.roundDurationSec * 1000);
 
-    // Background prefetch for the following round
-    const shouldPrefetch =
-      room.settings.mode === 'duels' || room.roundNumber < room.settings.totalRounds;
-    if (shouldPrefetch) {
-      room.prefetchedLocationPromise = Promise.resolve()
-        .then(() => this.locationProvider(room.settings.region, room.usedImageIds))
-        .catch(() => null);
-    }
+    return this.getPublicRoomState(room.code);
+  }
 
-    return {
-      state: this.getPublicRoomState(room.code),
-    };
+  _validateDistrictCoord(room, coord) {
+    if (!room.settings.district) return;
+    const d = getDistrict(room.settings.district);
+    if (d && !pointInPolygon(coord.lat, coord.lng, d.polygon)) {
+      throw new Error(`Vui lòng chọn vị trí bên trong ${d.name}!`);
+    }
   }
 
   setDraftGuess(code, socketId, coord) {
@@ -438,6 +551,7 @@ class RoomManager {
     if (!isValidCoord(coord)) {
       throw new Error('Tọa độ không hợp lệ.');
     }
+    this._validateDistrictCoord(room, coord);
     player.draftGuess = { lat: coord.lat, lng: coord.lng };
     return { ok: true };
   }
@@ -455,6 +569,7 @@ class RoomManager {
     if (!finalCoord) {
       throw new Error('Vui lòng chọn một vị trí trên bản đồ trước khi chốt.');
     }
+    this._validateDistrictCoord(room, finalCoord);
 
     const now = this.nowFn();
     player.currentGuess = finalCoord;
@@ -517,8 +632,9 @@ class RoomManager {
     }
 
     const trueLoc = room.currentLocation;
+    const district = room.settings.district ? getDistrict(room.settings.district) : null;
     const regionInfo = getRegionInfo(room.settings.region);
-    const scaleMeters = regionInfo.scaleMeters;
+    const scaleMeters = district ? district.scaleMeters : regionInfo.scaleMeters;
 
     const results = [];
     for (const p of room.players.values()) {
@@ -599,6 +715,7 @@ class RoomManager {
         imageId: trueLoc.id,
         imageUrl: trueLoc.imageUrl,
         cityCode: trueLoc.cityCode,
+        districtCode: trueLoc.districtCode || null,
       },
       multiplier: duelsSummary ? duelsSummary.multiplier : 1,
       duelsSummary,
@@ -626,6 +743,8 @@ class RoomManager {
     room.roundNumber = 0;
     room.currentLocation = null;
     room.prefetchedLocationPromise = null;
+    room.readyPlayerIds = new Set();
+    room.prepareEndsAt = null;
     room.roundStartedAt = null;
     room.roundEndsAt = null;
     room.countdownTriggeredBy = null;
@@ -633,7 +752,6 @@ class RoomManager {
     room.roundHistory = [];
     room.matchWinnerId = null;
 
-    // Remove disconnected players when returning to lobby
     for (const [pid, p] of room.players.entries()) {
       if (!p.connected) {
         room.players.delete(pid);
@@ -714,7 +832,6 @@ class RoomManager {
       return this._afterPlayerLeft(room, wasHost, player.name);
     }
 
-    // In active/result/end phases, keep player slot for reconnect
     player.connected = false;
     player.socketId = null;
 
@@ -728,12 +845,18 @@ class RoomManager {
       }
     }
 
-    const anyConnected = Array.from(room.players.values()).some((p) => p.connected);
-    if (!anyConnected) {
+    const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
+    if (connectedPlayers.length === 0) {
       this._scheduleEmptyCleanup(room);
+    } else if (room.phase === 'ROUND_PREPARING') {
+      if (connectedPlayers.every((p) => room.readyPlayerIds.has(p.id))) {
+        const activatedState = this._activatePreparedRound(room);
+        if (activatedState && typeof this.onRoundActivated === 'function') {
+          this.onRoundActivated(room.code, activatedState);
+        }
+      }
     } else if (room.phase === 'ROUND_ACTIVE') {
-      const activePlayers = Array.from(room.players.values()).filter((p) => p.connected);
-      if (activePlayers.length > 0 && activePlayers.every((p) => p.lockedIn)) {
+      if (connectedPlayers.every((p) => p.lockedIn)) {
         const roundResult = this.finishRound(room.code);
         if (roundResult && typeof this.onRoundFinished === 'function') {
           this.onRoundFinished(room.code, roundResult);
@@ -806,22 +929,27 @@ class RoomManager {
       totalScore: p.totalScore,
       hp: p.hp,
       lockedIn: p.lockedIn,
+      ready: room.readyPlayerIds.has(p.id),
     }));
 
-    const isRoundActive = room.phase === 'ROUND_ACTIVE';
+    const hideCoords = room.phase === 'ROUND_PREPARING' || room.phase === 'ROUND_ACTIVE';
     const currentLocation = room.currentLocation
-      ? isRoundActive
+      ? hideCoords
         ? {
             id: room.currentLocation.id,
             imageUrl: room.currentLocation.imageUrl,
+            fallbackUrl: room.currentLocation.fallbackUrl || room.currentLocation.imageUrl,
             isPano: room.currentLocation.isPano,
             cityCode: room.currentLocation.cityCode,
+            districtCode: room.currentLocation.districtCode || null,
           }
         : {
             id: room.currentLocation.id,
             imageUrl: room.currentLocation.imageUrl,
+            fallbackUrl: room.currentLocation.fallbackUrl || room.currentLocation.imageUrl,
             isPano: room.currentLocation.isPano,
             cityCode: room.currentLocation.cityCode,
+            districtCode: room.currentLocation.districtCode || null,
             lat: room.currentLocation.lat,
             lng: room.currentLocation.lng,
           }
@@ -841,6 +969,8 @@ class RoomManager {
       roundNumber: room.roundNumber,
       multiplier,
       currentLocation,
+      readyPlayerIds: Array.from(room.readyPlayerIds),
+      prepareEndsAt: room.prepareEndsAt,
       roundStartedAt: room.roundStartedAt,
       roundEndsAt: room.roundEndsAt,
       countdownTriggeredBy: room.countdownTriggeredBy,

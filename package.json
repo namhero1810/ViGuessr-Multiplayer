@@ -1,7 +1,7 @@
 {
-  "name": "viguessr-multiplayer",
-  "version": "1.0.0",
-  "description": "ViGuessr Multiplayer (Party Room & 1v1 Duels) built on luuvanduc1999/viguessr",
+  "name": "vnguessr",
+  "version": "2.0.0",
+  "description": "VNGUESSR - Đoán địa điểm Việt Nam (Chơi đơn, Party Room & 1v1 Duels)",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
