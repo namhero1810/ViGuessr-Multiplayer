@@ -71,7 +71,7 @@ class RoomManager {
     this.onRoundActivated = options.onRoundActivated || null;
     this.onRoundFinished = options.onRoundFinished || null;
     this.emptyRoomGraceMs = options.emptyRoomGraceMs ?? 30000;
-    this.prepareTimeoutMs = options.prepareTimeoutMs ?? 20000;
+    this.prepareTimeoutMs = options.prepareTimeoutMs ?? 10000;
     this.maxRooms = options.maxRooms ?? 500;
 
     this.rooms = new Map();
@@ -957,6 +957,7 @@ class RoomManager {
       ? hideCoords
         ? {
             id: room.currentLocation.id,
+            previewUrl: room.currentLocation.previewUrl || room.currentLocation.imageUrl,
             imageUrl: room.currentLocation.imageUrl,
             fallbackUrl: room.currentLocation.fallbackUrl || room.currentLocation.imageUrl,
             isPano: room.currentLocation.isPano,
@@ -965,6 +966,7 @@ class RoomManager {
           }
         : {
             id: room.currentLocation.id,
+            previewUrl: room.currentLocation.previewUrl || room.currentLocation.imageUrl,
             imageUrl: room.currentLocation.imageUrl,
             fallbackUrl: room.currentLocation.fallbackUrl || room.currentLocation.imageUrl,
             isPano: room.currentLocation.isPano,

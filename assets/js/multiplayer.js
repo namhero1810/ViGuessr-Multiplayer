@@ -17,7 +17,9 @@
     panoViewer: null,
     currentImageId: null,
     readySentForRound: 0,
+    readyWatchdogTimer: null,
     minimap: null,
+    minimapAreaKey: null,
     minimapMarker: null,
     draftCoord: null,
     resultMap: null,
@@ -292,6 +294,10 @@
   }
 
   function destroyPanoViewer() {
+    if (state.readyWatchdogTimer) {
+      clearTimeout(state.readyWatchdogTimer);
+      state.readyWatchdogTimer = null;
+    }
     if (state.panoViewer) {
       try {
         state.panoViewer.destroy();
@@ -301,6 +307,10 @@
   }
 
   function notifyClientReady(roundNumber) {
+    if (state.readyWatchdogTimer) {
+      clearTimeout(state.readyWatchdogTimer);
+      state.readyWatchdogTimer = null;
+    }
     if (state.readySentForRound === roundNumber) return;
     state.readySentForRound = roundNumber;
     if (state.roomCode) {
@@ -308,14 +318,45 @@
     }
   }
 
+  function scheduleHdUpgrade(viewer, locationData) {
+    const hdUrl = locationData.imageUrl;
+    const fastUrl = locationData.previewUrl || locationData.imageUrl;
+    if (!hdUrl || hdUrl === fastUrl) return;
+
+    const hdImg = new Image();
+    hdImg.crossOrigin = 'anonymous';
+    hdImg.onload = () => {
+      if (state.currentImageId !== locationData.id || state.panoViewer !== viewer) return;
+      try {
+        const pos = viewer.getPosition();
+        const zoom = viewer.getZoomLevel();
+        viewer
+          .setPanorama(hdUrl, {
+            position: pos,
+            zoom,
+            transition: false,
+            showLoader: false,
+          })
+          .catch(() => {});
+      } catch (_) {}
+    };
+    hdImg.src = hdUrl;
+  }
+
   function loadPanorama(locationData, roundNumber) {
     const panoEl = $('mp-pano');
-    if (!locationData || !locationData.imageUrl) return;
+    const fastUrl = locationData && (locationData.previewUrl || locationData.imageUrl);
+    if (!locationData || !fastUrl) return;
     if (state.currentImageId === locationData.id && state.panoViewer) return;
 
     state.currentImageId = locationData.id;
     destroyPanoViewer();
     panoEl.innerHTML = '';
+
+    // 5s client watchdog guarantees no stalled WebGL driver ever blocks the room
+    state.readyWatchdogTimer = setTimeout(() => {
+      notifyClientReady(roundNumber);
+    }, 5000);
 
     const mountFallback = (url) => {
       destroyPanoViewer();
@@ -332,7 +373,7 @@
       if (window.PhotoSphereViewer && window.PhotoSphereViewer.Viewer) {
         const viewer = new window.PhotoSphereViewer.Viewer({
           container: panoEl,
-          panorama: locationData.imageUrl,
+          panorama: fastUrl,
           loadingImg: null,
           defaultYaw: 0,
           defaultZoomLvl: -96,
@@ -341,9 +382,17 @@
           touchmoveTwoFingers: true,
         });
 
-        viewer.addEventListener('panorama-loaded', () => {
+        let upgraded = false;
+        const onLoaded = () => {
           notifyClientReady(roundNumber);
-        });
+          if (!upgraded) {
+            upgraded = true;
+            scheduleHdUpgrade(viewer, locationData);
+          }
+        };
+
+        viewer.addEventListener('ready', onLoaded);
+        viewer.addEventListener('panorama-loaded', onLoaded);
 
         viewer.addEventListener('panorama-error', () => {
           mountFallback(locationData.fallbackUrl || locationData.imageUrl);
@@ -351,10 +400,10 @@
 
         state.panoViewer = viewer;
       } else {
-        mountFallback(locationData.imageUrl);
+        mountFallback(fastUrl);
       }
     } catch (_) {
-      mountFallback(locationData.imageUrl);
+      mountFallback(fastUrl);
     }
   }
 
@@ -402,16 +451,33 @@
     const dist = room.settings.district
       ? state.districtsByCode[room.settings.district]
       : null;
+    const areaKey = `${room.settings.region}:${room.settings.district || ''}`;
+    const center = dist ? dist.center : reg ? reg.center : [21.0285, 105.8542];
+    const zoom = dist ? 14 : reg ? reg.defaultZoom : 12;
+
+    state.draftCoord = null;
+
+    if (state.minimap && state.minimapAreaKey === areaKey) {
+      if (state.minimapMarker) {
+        state.minimap.removeLayer(state.minimapMarker);
+        state.minimapMarker = null;
+      }
+      if (dist && Array.isArray(dist.polygon)) {
+        const bounds = L.polygon(dist.polygon).getBounds();
+        state.minimap.fitBounds(bounds, { padding: [16, 16] });
+      } else {
+        state.minimap.setView(center, zoom);
+      }
+      setTimeout(() => state.minimap.invalidateSize(), 120);
+      return;
+    }
 
     if (state.minimap) {
       state.minimap.remove();
       state.minimap = null;
       state.minimapMarker = null;
     }
-    state.draftCoord = null;
-
-    const center = dist ? dist.center : reg ? reg.center : [21.0285, 105.8542];
-    const zoom = dist ? 14 : reg ? reg.defaultZoom : 12;
+    state.minimapAreaKey = areaKey;
 
     const map = L.map('mp-minimap', {
       zoomControl: true,
@@ -754,8 +820,8 @@
       switchView('view-game');
       if (prevPhase !== 'ROUND_PREPARING' || prevRound !== room.roundNumber) {
         state.readySentForRound = 0;
-        initOrResetMinimap(room);
         loadPanorama(room.currentLocation, room.roundNumber);
+        initOrResetMinimap(room);
       }
       updateGameHud(room);
       renderPreparingOverlay(room);
@@ -765,10 +831,10 @@
     if (room.phase === 'ROUND_ACTIVE') {
       switchView('view-game');
       hidePreparingOverlay();
+      loadPanorama(room.currentLocation, room.roundNumber);
       if (prevRound !== room.roundNumber || !state.minimap) {
         initOrResetMinimap(room);
       }
-      loadPanorama(room.currentLocation, room.roundNumber);
       updateGameHud(room);
       startSyncedTimer(room);
       return;

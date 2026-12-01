@@ -13,6 +13,8 @@
     excludeIds: [],
     excludeCoords: [],
     currentLocation: null,
+    prefetchedNextPromise: null,
+    loadingWatchdogTimer: null,
     guessCoord: null,
     regionInfo: null,
     districtInfo: null,
@@ -73,6 +75,10 @@
   }
 
   function destroyPano() {
+    if (state.loadingWatchdogTimer) {
+      clearTimeout(state.loadingWatchdogTimer);
+      state.loadingWatchdogTimer = null;
+    }
     if (state.panoViewer) {
       try {
         state.panoViewer.destroy();
@@ -109,11 +115,6 @@
   }
 
   function initMinimap() {
-    if (state.map) {
-      state.map.remove();
-      state.map = null;
-      state.guessMarker = null;
-    }
     state.guessCoord = null;
     $('check-btn').disabled = true;
 
@@ -123,6 +124,21 @@
       ? state.regionInfo.center
       : [21.0285, 105.8542];
     const zoom = state.districtInfo ? 14 : state.regionInfo ? state.regionInfo.defaultZoom : 12;
+
+    if (state.map) {
+      if (state.guessMarker) {
+        state.map.removeLayer(state.guessMarker);
+        state.guessMarker = null;
+      }
+      if (state.districtInfo && Array.isArray(state.districtInfo.polygon)) {
+        const bounds = L.polygon(state.districtInfo.polygon).getBounds();
+        state.map.fitBounds(bounds, { padding: [16, 16] });
+      } else {
+        state.map.setView(center, zoom);
+      }
+      setTimeout(() => state.map.invalidateSize(), 120);
+      return;
+    }
 
     const map = L.map('map', { attributionControl: false }).setView(center, zoom);
     L.tileLayer(tileUrl, { maxZoom: 19 }).addTo(map);
@@ -150,14 +166,52 @@
     setTimeout(() => map.invalidateSize(), 120);
   }
 
+  function scheduleHdUpgrade(viewer, loc) {
+    const hdUrl = loc.imageUrl;
+    const fastUrl = loc.previewUrl || loc.imageUrl;
+    if (!hdUrl || hdUrl === fastUrl) return;
+
+    const hdImg = new Image();
+    hdImg.crossOrigin = 'anonymous';
+    hdImg.onload = () => {
+      if (state.currentLocation !== loc || state.panoViewer !== viewer) return;
+      try {
+        const pos = viewer.getPosition();
+        const zoom = viewer.getZoomLevel();
+        viewer
+          .setPanorama(hdUrl, {
+            position: pos,
+            zoom,
+            transition: false,
+            showLoader: false,
+          })
+          .catch(() => {});
+      } catch (_) {}
+    };
+    hdImg.src = hdUrl;
+  }
+
   function mountPanorama(loc) {
     const panoEl = $('pano');
     const loadingEl = $('pano-loading');
+    const fastUrl = loc.previewUrl || loc.imageUrl;
     destroyPano();
     panoEl.innerHTML = '';
 
-    const showFallbackImg = (url) => {
+    state.loadingWatchdogTimer = setTimeout(() => {
       loadingEl.classList.remove('visible');
+    }, 5000);
+
+    const hideLoader = () => {
+      if (state.loadingWatchdogTimer) {
+        clearTimeout(state.loadingWatchdogTimer);
+        state.loadingWatchdogTimer = null;
+      }
+      loadingEl.classList.remove('visible');
+    };
+
+    const showFallbackImg = (url) => {
+      hideLoader();
       panoEl.innerHTML = `<img src="${url}" alt="Ảnh đường phố" style="width:100%;height:100%;object-fit:cover;" />`;
     };
 
@@ -165,7 +219,7 @@
       if (window.PhotoSphereViewer && window.PhotoSphereViewer.Viewer) {
         const viewer = new window.PhotoSphereViewer.Viewer({
           container: panoEl,
-          panorama: loc.imageUrl,
+          panorama: fastUrl,
           loadingImg: null,
           defaultYaw: 0,
           defaultZoomLvl: -96,
@@ -174,9 +228,17 @@
           touchmoveTwoFingers: true,
         });
 
-        viewer.addEventListener('panorama-loaded', () => {
-          loadingEl.classList.remove('visible');
-        });
+        let upgraded = false;
+        const onLoaded = () => {
+          hideLoader();
+          if (!upgraded) {
+            upgraded = true;
+            scheduleHdUpgrade(viewer, loc);
+          }
+        };
+
+        viewer.addEventListener('ready', onLoaded);
+        viewer.addEventListener('panorama-loaded', onLoaded);
 
         viewer.addEventListener('panorama-error', () => {
           destroyPano();
@@ -185,11 +247,35 @@
 
         state.panoViewer = viewer;
       } else {
-        showFallbackImg(loc.imageUrl);
+        showFallbackImg(fastUrl);
       }
     } catch (_) {
-      showFallbackImg(loc.imageUrl);
+      showFallbackImg(fastUrl);
     }
+  }
+
+  async function fetchOneLocation(excludeIds, excludeCoords) {
+    const qs = new URLSearchParams({
+      region: regionCode,
+      exclude: excludeIds.slice(-40).join(','),
+    });
+    if (excludeCoords.length > 0) {
+      qs.set(
+        'excludeCoords',
+        excludeCoords
+          .slice(-20)
+          .map((c) => `${c.lat.toFixed(5)},${c.lng.toFixed(5)}`)
+          .join(';')
+      );
+    }
+    if (districtCode) qs.set('district', districtCode);
+
+    const res = await fetch('/api/location?' + qs.toString());
+    const data = await res.json();
+    if (!data.ok || !data.location) {
+      throw new Error(data.error || 'Không tải được địa điểm.');
+    }
+    return data.location;
   }
 
   async function startRound() {
@@ -198,33 +284,33 @@
 
     state.round += 1;
     $('hud-round').textContent = `Vòng ${state.round}`;
-    initMinimap();
-
-    const qs = new URLSearchParams({
-      region: regionCode,
-      exclude: state.excludeIds.slice(-40).join(','),
-    });
-    if (state.excludeCoords.length > 0) {
-      qs.set(
-        'excludeCoords',
-        state.excludeCoords
-          .slice(-20)
-          .map((c) => `${c.lat.toFixed(5)},${c.lng.toFixed(5)}`)
-          .join(';')
-      );
-    }
-    if (districtCode) qs.set('district', districtCode);
 
     try {
-      const res = await fetch('/api/location?' + qs.toString());
-      const data = await res.json();
-      if (!data.ok || !data.location) {
-        throw new Error(data.error || 'Không tải được địa điểm.');
+      let loc = null;
+      if (state.prefetchedNextPromise) {
+        try {
+          loc = await state.prefetchedNextPromise;
+        } catch (_) {
+          loc = null;
+        }
+        state.prefetchedNextPromise = null;
       }
-      state.currentLocation = data.location;
-      state.excludeIds.push(data.location.id);
-      state.excludeCoords.push({ lat: data.location.lat, lng: data.location.lng });
-      mountPanorama(data.location);
+      if (!loc) {
+        loc = await fetchOneLocation(state.excludeIds, state.excludeCoords);
+      }
+
+      state.currentLocation = loc;
+      state.excludeIds.push(loc.id);
+      state.excludeCoords.push({ lat: loc.lat, lng: loc.lng });
+
+      mountPanorama(loc);
+      initMinimap();
+
+      // Prefetch next round in the background
+      state.prefetchedNextPromise = fetchOneLocation(
+        [...state.excludeIds],
+        [...state.excludeCoords]
+      ).catch(() => null);
     } catch (err) {
       $('pano-loading').classList.remove('visible');
       showToast(err.message, true);

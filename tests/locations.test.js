@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   fetchMapillaryLocation,
+  prewarmRegionUrls,
+  getBankStats,
   clearPanoCache,
   getPoolSize,
 } = require('../server/locations');
@@ -134,6 +136,50 @@ test('5 consecutive district rounds in HN_HOAN_KIEM stay inside polygon and >= 3
     for (let j = i + 1; j < picked.length; j += 1) {
       const d = haversineMeters(picked[i].lat, picked[i].lng, picked[j].lat, picked[j].lng);
       assert.ok(d >= 350, `District pair (${i},${j}) too close: ${d}m`);
+    }
+  }
+});
+
+test('pre-warmed Pano Bank serves rounds instantly with previewUrl + imageUrl and min separation', async () => {
+  clearPanoCache();
+  const stats = getBankStats();
+  assert.ok(stats.total >= 150, `Expected >= 150 bank panos, got ${stats.total}`);
+
+  const mockFetch = async (url) => {
+    const id = new URL(url).pathname.replace('/', '');
+    return {
+      ok: true,
+      json: async () => ({
+        id,
+        thumb_1024_url: `https://example.com/${id}-1024.jpg`,
+        thumb_2048_url: `https://example.com/${id}-2048.jpg`,
+        thumb_original_url: `https://example.com/${id}-orig.jpg`,
+      }),
+    };
+  };
+
+  await prewarmRegionUrls('HN', null, 5, { fetchImpl: mockFetch });
+
+  const usedIds = new Set();
+  const excludeCoords = [];
+  const picked = [];
+  for (let r = 0; r < 5; r += 1) {
+    const loc = await fetchMapillaryLocation('HN', usedIds, {
+      useBank: true,
+      fetchImpl: mockFetch,
+      excludeCoords,
+    });
+    assert.ok(loc.previewUrl.includes('-1024.jpg'));
+    assert.ok(loc.imageUrl.includes('-2048.jpg'));
+    usedIds.add(loc.id);
+    excludeCoords.push({ lat: loc.lat, lng: loc.lng });
+    picked.push(loc);
+  }
+
+  for (let i = 0; i < picked.length; i += 1) {
+    for (let j = i + 1; j < picked.length; j += 1) {
+      const d = haversineMeters(picked[i].lat, picked[i].lng, picked[j].lat, picked[j].lng);
+      assert.ok(d >= 1200, `Bank pair (${i},${j}) too close: ${d}m`);
     }
   }
 });

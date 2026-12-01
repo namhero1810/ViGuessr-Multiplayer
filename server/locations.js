@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const {
   getDistrict,
   getDistrictsByCity,
@@ -27,18 +29,18 @@ const CITY_REGIONS = {
     defaultZoom: 12,
     scaleMeters: 20000,
     seedCenters: [
-      [21.0285, 105.8542], // Hoàn Kiếm
-      [21.0369, 105.8347], // Ba Đình
-      [21.0615, 105.8220], // Tây Hồ
-      [21.0168, 105.8270], // Đống Đa
-      [21.0075, 105.8520], // Hai Bà Trưng
-      [21.0338, 105.7945], // Cầu Giấy
-      [20.9960, 105.8080], // Thanh Xuân
-      [21.0205, 105.7640], // Mỹ Đình - Nam Từ Liêm
-      [21.0455, 105.8870], // Long Biên
-      [20.9795, 105.8440], // Hoàng Mai
-      [20.9715, 105.7785], // Hà Đông
-      [21.0585, 105.7830], // Bắc Từ Liêm
+      [21.0285, 105.8542],
+      [21.0369, 105.8347],
+      [21.0615, 105.8220],
+      [21.0168, 105.8270],
+      [21.0075, 105.8520],
+      [21.0338, 105.7945],
+      [20.9960, 105.8080],
+      [21.0205, 105.7640],
+      [21.0455, 105.8870],
+      [20.9795, 105.8440],
+      [20.9715, 105.7785],
+      [21.0585, 105.7830],
     ],
   },
   TPHCM: {
@@ -49,16 +51,16 @@ const CITY_REGIONS = {
     defaultZoom: 12,
     scaleMeters: 24000,
     seedCenters: [
-      [10.7769, 106.7009], // Quận 1
-      [10.7820, 106.6860], // Quận 3
-      [10.7553, 106.6667], // Quận 5
-      [10.7320, 106.7210], // Quận 7
-      [10.7730, 106.6680], // Quận 10
-      [10.8020, 106.7100], // Bình Thạnh
-      [10.7990, 106.6800], // Phú Nhuận
-      [10.8015, 106.6525], // Tân Bình
-      [10.8350, 106.6740], // Gò Vấp
-      [10.8050, 106.7450], // Thảo Điền - Thủ Đức
+      [10.7769, 106.7009],
+      [10.7820, 106.6860],
+      [10.7553, 106.6667],
+      [10.7320, 106.7210],
+      [10.7730, 106.6680],
+      [10.8020, 106.7100],
+      [10.7990, 106.6800],
+      [10.8015, 106.6525],
+      [10.8350, 106.6740],
+      [10.8050, 106.7450],
     ],
   },
   DN: {
@@ -69,12 +71,12 @@ const CITY_REGIONS = {
     defaultZoom: 12,
     scaleMeters: 18000,
     seedCenters: [
-      [16.0610, 108.2210], // Cầu Rồng / Hải Châu
-      [16.0718, 108.2242], // Hải Châu Bắc
-      [16.0640, 108.1930], // Thanh Khê
-      [16.0720, 108.2390], // Sơn Trà
-      [16.0550, 108.2460], // Mỹ Khê
-      [16.0310, 108.2470], // Ngũ Hành Sơn
+      [16.0610, 108.2210],
+      [16.0718, 108.2242],
+      [16.0640, 108.1930],
+      [16.0720, 108.2390],
+      [16.0550, 108.2460],
+      [16.0310, 108.2470],
     ],
   },
   HUE: {
@@ -137,16 +139,64 @@ const REGIONS = {
 
 const CITY_CODES = Object.keys(CITY_REGIONS);
 
-// Spatial Grid Pano Pool Cache: poolKey -> Map<cellKey, entry>
+// Pre-indexed Pano Bank loaded from server/data/pano_bank.json
+const BANK_PATH = path.join(__dirname, 'data', 'pano_bank.json');
+let BANK_ITEMS = [];
+const bankByCity = new Map();
+const bankByDistrict = new Map();
+
+function loadPanoBank() {
+  bankByCity.clear();
+  bankByDistrict.clear();
+  try {
+    const raw = fs.readFileSync(BANK_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    BANK_ITEMS = Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    BANK_ITEMS = [];
+  }
+
+  for (const item of BANK_ITEMS) {
+    if (!item || !item.id || !item.cityCode) continue;
+    if (!bankByCity.has(item.cityCode)) bankByCity.set(item.cityCode, []);
+    bankByCity.get(item.cityCode).push(item);
+    if (item.districtCode) {
+      if (!bankByDistrict.has(item.districtCode)) bankByDistrict.set(item.districtCode, []);
+      bankByDistrict.get(item.districtCode).push(item);
+    }
+  }
+}
+
+loadPanoBank();
+
+// Spatial Grid Live Pano Pool Cache: poolKey -> Map<cellKey, entry>
 const panoPools = new Map();
+// Ephemeral URL Cache: imageId -> { previewUrl, imageUrl, fallbackUrl, fetchedAt }
+const urlCache = new Map();
+// Dead IDs (404/deleted on Mapillary) evicted for this process lifetime
+const deadImageIds = new Set();
 
 function clearPanoCache() {
   panoPools.clear();
+  urlCache.clear();
+  deadImageIds.clear();
 }
 
 function getPoolSize(poolKey) {
   const pool = panoPools.get(poolKey);
   return pool ? pool.size : 0;
+}
+
+function getBankStats() {
+  const byCity = {};
+  for (const [k, list] of bankByCity.entries()) {
+    byCity[k] = list.length;
+  }
+  return {
+    total: BANK_ITEMS.length,
+    byCity,
+    districtsCovered: bankByDistrict.size,
+  };
 }
 
 function getCellKey(lat, lng, isDistrict = false) {
@@ -216,6 +266,61 @@ function shuffleArray(arr) {
   return copy;
 }
 
+function extractUrls(img) {
+  const previewUrl =
+    img.thumb_1024_url || img.thumb_2048_url || img.thumb_original_url || null;
+  const imageUrl =
+    img.thumb_2048_url || img.thumb_original_url || img.thumb_1024_url || null;
+  const fallbackUrl =
+    img.thumb_original_url || img.thumb_2048_url || img.thumb_1024_url || null;
+  return { previewUrl, imageUrl, fallbackUrl };
+}
+
+function isUrlFresh(cached) {
+  return Boolean(cached && Date.now() - cached.fetchedAt < URL_TTL_MS && cached.previewUrl);
+}
+
+async function fetchUrlsById(imageId, token, fetchImpl) {
+  const existing = urlCache.get(imageId);
+  if (isUrlFresh(existing)) {
+    return existing;
+  }
+
+  const url =
+    `https://graph.mapillary.com/${encodeURIComponent(imageId)}` +
+    `?access_token=${encodeURIComponent(token)}` +
+    `&fields=id,thumb_1024_url,thumb_2048_url,thumb_original_url`;
+
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(6000) });
+  if (!res.ok) {
+    if (res.status === 404 || res.status === 400) {
+      deadImageIds.add(String(imageId));
+    }
+    return null;
+  }
+  const data = await res.json();
+  if (!data) return null;
+  const urls = extractUrls(data);
+  if (!urls.previewUrl) {
+    deadImageIds.add(String(imageId));
+    return null;
+  }
+
+  const entry = { ...urls, fetchedAt: Date.now() };
+  urlCache.set(String(imageId), entry);
+  return entry;
+}
+
+async function refreshEntryUrls(entry, token, fetchImpl) {
+  const urls = await fetchUrlsById(entry.id, token, fetchImpl).catch(() => null);
+  if (!urls) return entry;
+  entry.previewUrl = urls.previewUrl;
+  entry.imageUrl = urls.imageUrl;
+  entry.fallbackUrl = urls.fallbackUrl;
+  entry.urlFetchedAt = urls.fetchedAt;
+  return entry;
+}
+
 function pickDiverseSeeds(seeds, excludeCoords, minDist) {
   if (!Array.isArray(seeds) || seeds.length === 0) return [];
   const far = seeds.filter((s) => minDistanceToAny(s[0], s[1], excludeCoords) >= minDist);
@@ -239,7 +344,6 @@ function sampleWavePoints(city, district, wave, count, excludeCoords, minDist) {
 
   for (let i = 0; i < count; i += 1) {
     if (district) {
-      // District mode: prioritize polygon interior points far from excludeCoords
       let chosen = null;
       if (wave <= 6 && Array.isArray(district.polygon)) {
         for (let attempt = 0; attempt < 30; attempt += 1) {
@@ -270,7 +374,6 @@ function sampleWavePoints(city, district, wave, count, excludeCoords, minDist) {
       }
       points.push(chosen);
     } else {
-      // City mode: mix stratified urban seed zones with wide random bbox probes
       const preferRandomBbox = i % 3 === 2 && wave <= 7;
       let chosen = null;
 
@@ -308,11 +411,10 @@ function sampleWavePoints(city, district, wave, count, excludeCoords, minDist) {
 }
 
 async function queryMapillaryPoint(lat, lng, token, fetchImpl) {
-  // Mapillary strictly requires radius <= 50 and rejects large bbox queries
   const url =
     `https://graph.mapillary.com/images` +
     `?access_token=${encodeURIComponent(token)}` +
-    `&fields=id,thumb_2048_url,thumb_original_url,geometry,is_pano` +
+    `&fields=id,thumb_1024_url,thumb_2048_url,thumb_original_url,geometry,is_pano` +
     `&lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}` +
     `&radius=50&limit=50&is_pano=1`;
 
@@ -330,30 +432,11 @@ async function queryMapillaryPoint(lat, lng, token, fetchImpl) {
     (img) =>
       img &&
       img.is_pano &&
-      (img.thumb_2048_url || img.thumb_original_url) &&
+      (img.thumb_1024_url || img.thumb_2048_url || img.thumb_original_url) &&
       img.geometry &&
       Array.isArray(img.geometry.coordinates) &&
       img.geometry.coordinates.length >= 2
   );
-}
-
-async function refreshImageUrls(entry, token, fetchImpl) {
-  const url =
-    `https://graph.mapillary.com/${encodeURIComponent(entry.id)}` +
-    `?access_token=${encodeURIComponent(token)}` +
-    `&fields=id,thumb_2048_url,thumb_original_url`;
-
-  try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(6000) });
-    if (!res.ok) return entry;
-    const data = await res.json();
-    if (data && (data.thumb_2048_url || data.thumb_original_url)) {
-      entry.imageUrl = data.thumb_2048_url || data.thumb_original_url;
-      entry.fallbackUrl = data.thumb_original_url || data.thumb_2048_url;
-      entry.urlFetchedAt = Date.now();
-    }
-  } catch (_) {}
-  return entry;
 }
 
 function addToPool(poolKey, entries, isDistrict = false) {
@@ -362,7 +445,6 @@ function addToPool(poolKey, entries, isDistrict = false) {
     pool = new Map();
     panoPools.set(poolKey, pool);
   }
-  // Keep at most 1 representative entry per spatial grid cell
   for (const item of entries) {
     const cellKey = getCellKey(item.lat, item.lng, isDistrict);
     if (pool.has(cellKey)) continue;
@@ -379,7 +461,7 @@ function getEligiblePoolEntries(poolKey, excludeIds, excludeCoords, minDist) {
   if (!pool || pool.size === 0) return [];
   const eligible = [];
   for (const entry of pool.values()) {
-    if (excludeIds.has(entry.id)) continue;
+    if (excludeIds.has(entry.id) || deadImageIds.has(entry.id)) continue;
     if (minDistanceToAny(entry.lat, entry.lng, excludeCoords) >= minDist) {
       eligible.push(entry);
     }
@@ -387,39 +469,60 @@ function getEligiblePoolEntries(poolKey, excludeIds, excludeCoords, minDist) {
   return eligible;
 }
 
-function warmPoolInBackground(city, district, poolKey, excludeCoords, minDist, token, fetchImpl) {
-  const pts = sampleWavePoints(city, district, 1, 1, excludeCoords, minDist);
-  if (pts.length === 0) return;
-  queryMapillaryPoint(pts[0].lat, pts[0].lng, token, fetchImpl)
-    .then((batch) => {
-      const now = Date.now();
-      const entries = [];
-      for (const img of batch) {
-        const lat = img.geometry.coordinates[1];
-        const lng = img.geometry.coordinates[0];
-        if (district && !pointInPolygon(lat, lng, district.polygon)) continue;
-        entries.push({
-          id: String(img.id),
-          lat,
-          lng,
-          imageUrl: img.thumb_2048_url || img.thumb_original_url,
-          fallbackUrl: img.thumb_original_url || img.thumb_2048_url,
-          isPano: Boolean(img.is_pano),
-          cityCode: city.code,
-          districtCode: district ? district.code : null,
-          urlFetchedAt: now,
-        });
-      }
-      if (entries.length > 0) {
-        addToPool(poolKey, entries, Boolean(district));
-      }
-    })
-    .catch(() => {});
+function getBankCandidates(cityCode, districtCode) {
+  if (districtCode) {
+    return bankByDistrict.get(districtCode) || [];
+  }
+  if (cityCode === 'ALL') {
+    return BANK_ITEMS;
+  }
+  return bankByCity.get(cityCode) || [];
+}
+
+/**
+ * Pre-warms Mapillary CDN URLs for spatially diverse bank entries in the background
+ * so Round 1 starts in 0 ms when players are in the Lobby.
+ */
+async function prewarmRegionUrls(regionCode = 'HN', districtCode = null, count = 5, options = {}) {
+  const token = options.token || DEFAULT_MAPILLARY_TOKEN;
+  const fetchImpl = options.fetchImpl || global.fetch;
+  if (typeof fetchImpl !== 'function') return;
+
+  const district = districtCode ? getDistrict(districtCode) : null;
+  const effectiveCity = district
+    ? district.cityCode
+    : regionCode === 'ALL'
+    ? 'ALL'
+    : CITY_REGIONS[regionCode]
+    ? regionCode
+    : 'HN';
+
+  const candidates = shuffleArray(getBankCandidates(effectiveCity, district ? district.code : null));
+  if (candidates.length === 0) return;
+
+  const minDist = district ? DEFAULT_DISTRICT_MIN_DIST : DEFAULT_CITY_MIN_DIST;
+  const chosen = [];
+  const chosenCoords = [];
+
+  for (const item of candidates) {
+    if (chosen.length >= count) break;
+    if (deadImageIds.has(item.id)) continue;
+    if (isUrlFresh(urlCache.get(item.id))) continue;
+    if (minDistanceToAny(item.lat, item.lng, chosenCoords) < minDist) continue;
+    chosen.push(item);
+    chosenCoords.push({ lat: item.lat, lng: item.lng });
+  }
+
+  if (chosen.length === 0) return;
+  await Promise.all(
+    chosen.map((item) => fetchUrlsById(item.id, token, fetchImpl).catch(() => null))
+  );
 }
 
 /**
  * Fetches a diverse 360° Mapillary panorama in the target city or district.
- * Deduplicates by spatial grid cell and enforces minimum separation from previous rounds.
+ * 1) Uses pre-indexed Pano Bank + pre-warmed URL cache (0ms when warmed, ~300ms single ID fetch otherwise).
+ * 2) Falls back to spatial-grid live Mapillary search if bank is exhausted or disabled.
  */
 async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(), options = {}) {
   const token = options.token || DEFAULT_MAPILLARY_TOKEN;
@@ -447,9 +550,55 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
   const targetMinDist =
     options.minDistanceMeters ??
     (district ? DEFAULT_DISTRICT_MIN_DIST : DEFAULT_CITY_MIN_DIST);
-  const minDiverseCells = district ? 6 : 12;
+  const useBank = options.useBank !== undefined ? options.useBank : !options.fetchImpl;
 
-  // 1. Serve from pool only when the pool already has rich spatial diversity
+  // 1. Pano Bank fast path
+  if (useBank) {
+    const bankList = getBankCandidates(effectiveCityCode, district ? district.code : null);
+    const thresholds = district
+      ? [targetMinDist, 150, 60, 0]
+      : [targetMinDist, 600, 250, 0];
+
+    for (const threshold of thresholds) {
+      const eligible = bankList.filter(
+        (item) =>
+          !excludeIds.has(item.id) &&
+          !deadImageIds.has(item.id) &&
+          minDistanceToAny(item.lat, item.lng, excludeCoords) >= threshold
+      );
+      if (eligible.length === 0) continue;
+
+      const freshOnes = eligible.filter((item) => isUrlFresh(urlCache.get(item.id)));
+      if (freshOnes.length > 0) {
+        const picked = freshOnes[Math.floor(Math.random() * freshOnes.length)];
+        const urls = urlCache.get(picked.id);
+        return {
+          ...picked,
+          previewUrl: urls.previewUrl,
+          imageUrl: urls.imageUrl,
+          fallbackUrl: urls.fallbackUrl,
+          isPano: true,
+        };
+      }
+
+      const shuffled = shuffleArray(eligible).slice(0, 4);
+      for (const candidate of shuffled) {
+        const urls = await fetchUrlsById(candidate.id, token, fetchImpl).catch(() => null);
+        if (urls) {
+          return {
+            ...candidate,
+            previewUrl: urls.previewUrl,
+            imageUrl: urls.imageUrl,
+            fallbackUrl: urls.fallbackUrl,
+            isPano: true,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Live pool fast path (when enough diverse spatial cells exist)
+  const minDiverseCells = district ? 6 : 12;
   if (!options.bypassCache) {
     const eligible = getEligiblePoolEntries(
       poolKey,
@@ -460,24 +609,13 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
     if (eligible.length >= minDiverseCells) {
       const picked = eligible[Math.floor(Math.random() * eligible.length)];
       if (Date.now() - picked.urlFetchedAt > URL_TTL_MS) {
-        await refreshImageUrls(picked, token, fetchImpl);
-      }
-      if (!options.disableBackgroundWarm && getPoolSize(poolKey) < 80) {
-        warmPoolInBackground(
-          city,
-          district,
-          poolKey,
-          [...excludeCoords, { lat: picked.lat, lng: picked.lng }],
-          targetMinDist,
-          token,
-          fetchImpl
-        );
+        await refreshEntryUrls(picked, token, fetchImpl);
       }
       return { ...picked };
     }
   }
 
-  // 2. Actively probe unvisited zones across the city/district
+  // 3. Live Mapillary search across unvisited zones
   const maxWaves = options.maxWaves || 10;
   const parallelPerWave = options.parallelPerWave || 3;
 
@@ -504,12 +642,17 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
         if (district && !pointInPolygon(lat, lng, district.polygon)) {
           continue;
         }
+        const urls = extractUrls(img);
+        if (!urls.previewUrl) continue;
+        const idStr = String(img.id);
+        urlCache.set(idStr, { ...urls, fetchedAt: now });
         freshEntries.push({
-          id: String(img.id),
+          id: idStr,
           lat,
           lng,
-          imageUrl: img.thumb_2048_url || img.thumb_original_url,
-          fallbackUrl: img.thumb_original_url || img.thumb_2048_url,
+          previewUrl: urls.previewUrl,
+          imageUrl: urls.imageUrl,
+          fallbackUrl: urls.fallbackUrl,
           isPano: Boolean(img.is_pano),
           cityCode: effectiveCityCode,
           districtCode: district ? district.code : null,
@@ -523,6 +666,7 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
       const farCandidates = freshEntries.filter(
         (e) =>
           !excludeIds.has(e.id) &&
+          !deadImageIds.has(e.id) &&
           minDistanceToAny(e.lat, e.lng, excludeCoords) >= targetMinDist
       );
       if (farCandidates.length > 0) {
@@ -532,7 +676,7 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
     }
   }
 
-  // 3. Relaxed separation fallback from pool if area is small or sparse
+  // 4. Relaxed separation fallback from live pool
   const fallbackSteps = district ? [150, 60, 0] : [600, 250, 0];
   for (const distThreshold of fallbackSteps) {
     const eligible = getEligiblePoolEntries(
@@ -544,7 +688,7 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
     if (eligible.length > 0) {
       const picked = eligible[Math.floor(Math.random() * eligible.length)];
       if (Date.now() - picked.urlFetchedAt > URL_TTL_MS) {
-        await refreshImageUrls(picked, token, fetchImpl);
+        await refreshEntryUrls(picked, token, fetchImpl);
       }
       return { ...picked };
     }
@@ -565,6 +709,9 @@ module.exports = {
   getRegionInfo,
   getRegionsList,
   fetchMapillaryLocation,
+  prewarmRegionUrls,
+  loadPanoBank,
+  getBankStats,
   clearPanoCache,
   getPoolSize,
   getCellKey,

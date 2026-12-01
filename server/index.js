@@ -8,6 +8,7 @@ const {
   getRegionsList,
   getRegionInfo,
   fetchMapillaryLocation,
+  prewarmRegionUrls,
 } = require('./locations');
 const { getDistrict } = require('./districts');
 const { RoomManager } = require('./roomManager');
@@ -174,6 +175,9 @@ function createServer(options = {}) {
         socket.join(res.code);
         replyOk(ack, res);
         io.to(res.code).emit('room:state', res.state);
+        if (!options.locationProvider) {
+          prewarmRegionUrls(res.state.settings.region, res.state.settings.district, 6).catch(() => {});
+        }
       } catch (err) {
         replyErr(ack, err);
       }
@@ -190,6 +194,9 @@ function createServer(options = {}) {
         socket.join(res.code);
         replyOk(ack, res);
         io.to(res.code).emit('room:state', res.state);
+        if (!options.locationProvider) {
+          prewarmRegionUrls(res.state.settings.region, res.state.settings.district, 6).catch(() => {});
+        }
       } catch (err) {
         replyErr(ack, err);
       }
@@ -200,6 +207,9 @@ function createServer(options = {}) {
         const state = roomManager.updateSettings(payload.code, socket.id, payload.settings);
         replyOk(ack, state);
         io.to(state.code).emit('room:state', state);
+        if (!options.locationProvider && (payload.settings?.region || payload.settings?.district !== undefined)) {
+          prewarmRegionUrls(state.settings.region, state.settings.district, 6).catch(() => {});
+        }
       } catch (err) {
         replyErr(ack, err);
       }
@@ -399,6 +409,8 @@ if (require.main === module) {
   const server = createServer();
   server.start(port).then((info) => {
     console.log(`VNGUESSR server đang chạy tại http://localhost:${info.port}`);
+    prewarmRegionUrls('HN', null, 6).catch(() => {});
+    prewarmRegionUrls('TPHCM', null, 4).catch(() => {});
   });
 }
 
