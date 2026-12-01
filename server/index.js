@@ -12,6 +12,7 @@ const {
 } = require('./locations');
 const { getDistrict } = require('./districts');
 const { RoomManager } = require('./roomManager');
+const { WayfinderManager, pickWayfinderPair } = require('./wayfinderManager');
 const { RateLimiter, getClientIp } = require('./rateLimit');
 
 function parseAllowedOrigins() {
@@ -57,6 +58,18 @@ function createServer(options = {}) {
     },
   });
 
+  const wayfinderManager = new WayfinderManager({
+    nowFn: options.nowFn,
+    scheduleFn: options.scheduleFn,
+    cancelScheduleFn: options.cancelScheduleFn,
+    emptyRoomGraceMs: options.emptyRoomGraceMs,
+    maxRooms: options.maxRooms,
+    onRoundFinished: (code, result) => {
+      io.to(code).emit('wf:round_result', result.roundSummary);
+      io.to(code).emit('wf:state', result.state);
+    },
+  });
+
   const staticRoot = path.join(__dirname, '..');
   app.use(express.static(staticRoot));
 
@@ -73,6 +86,19 @@ function createServer(options = {}) {
       regions: getRegionsList(),
       tileUrl: process.env.MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     });
+  });
+
+  app.get('/api/wayfinder/round', (req, res) => {
+    try {
+      const excludeRaw = String(req.query.exclude || '').trim();
+      const excludeIds = new Set(
+        excludeRaw ? excludeRaw.split(',').map((s) => s.trim()).filter(Boolean) : []
+      );
+      const pair = pickWayfinderPair(excludeIds);
+      return res.json({ ok: true, pair });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
   });
 
   app.get('/api/location', async (req, res) => {
@@ -368,6 +394,126 @@ function createServer(options = {}) {
       replyOk(ack, { left: true });
     });
 
+    // --- Wayfinder 3D events ---
+    socket.on('wf:create', (payload = {}, ack) => {
+      try {
+        const res = wayfinderManager.createRoom({
+          socketId: socket.id,
+          name: payload.name,
+          token: payload.token,
+          shirt: payload.shirt,
+        });
+        socket.join(res.code);
+        replyOk(ack, res);
+        io.to(res.code).emit('wf:state', res.state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:join', (payload = {}, ack) => {
+      try {
+        const res = wayfinderManager.joinRoom({
+          code: payload.code,
+          socketId: socket.id,
+          name: payload.name,
+          token: payload.token,
+          shirt: payload.shirt,
+        });
+        socket.join(res.code);
+        replyOk(ack, res);
+        io.to(res.code).emit('wf:state', res.state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:update_avatar', (payload = {}, ack) => {
+      try {
+        const state = wayfinderManager.updateAvatar(payload.code, socket.id, payload.shirt);
+        replyOk(ack, state);
+        io.to(state.code).emit('wf:state', state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:settings', (payload = {}, ack) => {
+      try {
+        const state = wayfinderManager.updateSettings(payload.code, socket.id, payload.settings);
+        replyOk(ack, state);
+        io.to(state.code).emit('wf:state', state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:start', (payload = {}, ack) => {
+      try {
+        const state = wayfinderManager.startMatch(payload.code, socket.id);
+        replyOk(ack, state);
+        io.to(state.code).emit('wf:state', state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:progress', (payload = {}, ack) => {
+      try {
+        const res = wayfinderManager.reportProgress(payload.code, socket.id, payload);
+        replyOk(ack, {
+          justArrived: Boolean(res.justArrived),
+          countdownTriggered: Boolean(res.countdownTriggered),
+        });
+        const code = res.state.code;
+        if (res.countdownTriggered) {
+          io.to(code).emit('wf:countdown_triggered', {
+            remainingMs: res.remainingMs,
+            roundEndsAt: res.roundEndsAt,
+          });
+        }
+        if (res.roundResult) {
+          io.to(code).emit('wf:round_result', res.roundResult.roundSummary);
+          io.to(code).emit('wf:state', res.roundResult.state);
+        } else if (res.justArrived) {
+          io.to(code).emit('wf:state', res.state);
+        }
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:next_round', (payload = {}, ack) => {
+      try {
+        const state = wayfinderManager.nextRound(payload.code, socket.id);
+        replyOk(ack, state);
+        io.to(state.code).emit('wf:state', state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:play_again', (payload = {}, ack) => {
+      try {
+        const state = wayfinderManager.playAgain(payload.code, socket.id);
+        replyOk(ack, state);
+        io.to(state.code).emit('wf:state', state);
+      } catch (err) {
+        replyErr(ack, err);
+      }
+    });
+
+    socket.on('wf:leave', (_payload, ack) => {
+      const info = wayfinderManager.leaveCurrentRoom(socket.id);
+      if (info) {
+        socket.leave(info.code);
+        if (!info.deleted && info.state) {
+          io.to(info.code).emit('wf:state', info.state);
+        }
+      }
+      replyOk(ack, { left: true });
+    });
+
     socket.on('disconnect', () => {
       if (!options.disableRateLimit && socket.data.clientIp) {
         const prev = activeSocketsByIp.get(socket.data.clientIp) || 1;
@@ -382,6 +528,10 @@ function createServer(options = {}) {
             message: `${info.newHostName} đã trở thành chủ phòng mới.`,
           });
         }
+      }
+      const wfInfo = wayfinderManager.handleDisconnect(socket.id);
+      if (wfInfo && !wfInfo.deleted && wfInfo.state) {
+        io.to(wfInfo.code).emit('wf:state', wfInfo.state);
       }
     });
   });
@@ -402,6 +552,7 @@ function createServer(options = {}) {
   async function close() {
     rateLimiter.destroy();
     roomManager.destroy();
+    wayfinderManager.destroy();
     await new Promise((resolve) => io.close(() => resolve()));
     if (httpServer.listening) {
       await new Promise((resolve) => httpServer.close(() => resolve()));

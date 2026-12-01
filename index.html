@@ -214,6 +214,52 @@
         padding: 28px 20px;
       }
     }
+
+    .wayfinder-banner {
+      max-width: 1320px;
+      width: calc(100% - 48px);
+      margin: 0 auto 24px;
+      border-radius: 24px;
+      border: 2px solid var(--sky-300);
+      background: linear-gradient(135deg, #ffffff 0%, #e0f2fe 100%);
+      padding: 22px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      text-decoration: none;
+      color: var(--ink-900);
+      box-shadow: var(--shadow);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .wayfinder-banner:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 20px 42px rgba(2, 132, 199, 0.2);
+    }
+
+    .wayfinder-left {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .wayfinder-badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--amber);
+      color: #111827;
+      font-size: 11px;
+      font-weight: 800;
+    }
+
+    @media (max-width: 820px) {
+      .wayfinder-banner {
+        width: calc(100% - 32px);
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
   </style>
 </head>
 <body class="home-page">
@@ -252,6 +298,23 @@
       <span class="split-cta">Party &amp; 1v1 Duels</span>
     </a>
   </main>
+
+  <a href="wayfinder.html" class="wayfinder-banner">
+    <div class="wayfinder-left">
+      <div class="split-icon" style="width:64px;height:64px;border-radius:18px;">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="3 11 22 2 13 21 11 13 3 11"/>
+        </svg>
+      </div>
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="display-font" style="font-size:26px;font-weight:700;">ĐUA TÌM ĐƯỜNG 3D — HÀ NỘI</span>
+          <span class="wayfinder-badge">MỚI</span>
+        </div>
+      </div>
+    </div>
+    <span class="btn btn-primary">VÀO CHƠI 3D →</span>
+  </a>
 
   <!-- Modal chọn bản đồ Chơi đơn -->
   <div id="single-modal" class="vg-modal" role="dialog" aria-modal="true">
