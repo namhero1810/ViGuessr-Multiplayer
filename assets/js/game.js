@@ -171,29 +171,60 @@
     setTimeout(() => map.invalidateSize(), 120);
   }
 
-  function scheduleHdUpgrade(viewer, loc) {
-    const hdUrl = loc.imageUrl;
-    const fastUrl = loc.previewUrl || loc.imageUrl;
-    if (!hdUrl || hdUrl === fastUrl) return;
+  let cachedMaxTexSize = null;
+  function getMaxWebglTextureSize() {
+    if (cachedMaxTexSize !== null) return cachedMaxTexSize;
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+      if (gl) {
+        cachedMaxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+        const ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext();
+        return cachedMaxTexSize;
+      }
+    } catch (_) {}
+    cachedMaxTexSize = 4096;
+    return cachedMaxTexSize;
+  }
 
-    const hdImg = new Image();
-    hdImg.crossOrigin = 'anonymous';
-    hdImg.onload = () => {
-      if (state.currentLocation !== loc || state.panoViewer !== viewer) return;
-      try {
-        const pos = viewer.getPosition();
-        const zoom = viewer.getZoomLevel();
-        viewer
-          .setPanorama(hdUrl, {
-            position: pos,
-            zoom,
-            transition: false,
-            showLoader: false,
-          })
-          .catch(() => {});
-      } catch (_) {}
+  function scheduleHdUpgrade(viewer, loc) {
+    const fastUrl = loc.previewUrl || loc.imageUrl;
+    const origUrl = loc.originalUrl || loc.fallbackUrl;
+    const medUrl = loc.imageUrl;
+    const primaryUrl = getMaxWebglTextureSize() >= 8192 ? (origUrl || medUrl) : medUrl;
+    const backupUrl = medUrl && medUrl !== primaryUrl ? medUrl : null;
+    if (!primaryUrl || primaryUrl === fastUrl) return;
+
+    const trySwap = (url, fallbackNext) => {
+      const hdImg = new Image();
+      hdImg.crossOrigin = 'anonymous';
+      hdImg.onload = () => {
+        if (state.currentLocation !== loc || state.panoViewer !== viewer) return;
+        try {
+          const pos = viewer.getPosition();
+          const zoom = viewer.getZoomLevel();
+          viewer
+            .setPanorama(url, {
+              position: pos,
+              zoom,
+              transition: false,
+              showLoader: false,
+            })
+            .catch(() => {
+              if (fallbackNext) trySwap(fallbackNext, null);
+            });
+        } catch (_) {
+          if (fallbackNext) trySwap(fallbackNext, null);
+        }
+      };
+      hdImg.onerror = () => {
+        if (fallbackNext) trySwap(fallbackNext, null);
+      };
+      hdImg.src = url;
     };
-    hdImg.src = hdUrl;
+
+    trySwap(primaryUrl, backupUrl);
   }
 
   function mountPanorama(loc) {

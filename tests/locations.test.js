@@ -171,6 +171,7 @@ test('pre-warmed Pano Bank serves rounds instantly with previewUrl + imageUrl an
     });
     assert.ok(loc.previewUrl.includes('-1024.jpg'));
     assert.ok(loc.imageUrl.includes('-2048.jpg'));
+    assert.ok(loc.originalUrl.includes('-orig.jpg'));
     usedIds.add(loc.id);
     excludeCoords.push({ lat: loc.lat, lng: loc.lng });
     picked.push(loc);

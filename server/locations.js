@@ -288,9 +288,10 @@ function extractUrls(img) {
     img.thumb_1024_url || img.thumb_2048_url || img.thumb_original_url || null;
   const imageUrl =
     img.thumb_2048_url || img.thumb_original_url || img.thumb_1024_url || null;
-  const fallbackUrl =
+  const originalUrl =
     img.thumb_original_url || img.thumb_2048_url || img.thumb_1024_url || null;
-  return { previewUrl, imageUrl, fallbackUrl };
+  const fallbackUrl = originalUrl;
+  return { previewUrl, imageUrl, originalUrl, fallbackUrl };
 }
 
 function isUrlFresh(cached) {
@@ -333,6 +334,7 @@ async function refreshEntryUrls(entry, token, fetchImpl) {
   if (!urls) return entry;
   entry.previewUrl = urls.previewUrl;
   entry.imageUrl = urls.imageUrl;
+  entry.originalUrl = urls.originalUrl;
   entry.fallbackUrl = urls.fallbackUrl;
   entry.urlFetchedAt = urls.fetchedAt;
   return entry;
@@ -609,6 +611,7 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
           ...picked,
           previewUrl: urls.previewUrl,
           imageUrl: urls.imageUrl,
+          originalUrl: urls.originalUrl,
           fallbackUrl: urls.fallbackUrl,
           isPano: true,
         };
@@ -688,6 +691,7 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
           lng,
           previewUrl: urls.previewUrl,
           imageUrl: urls.imageUrl,
+          originalUrl: urls.originalUrl,
           fallbackUrl: urls.fallbackUrl,
           isPano: Boolean(img.is_pano),
           cityCode: effectiveCityCode,

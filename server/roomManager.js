@@ -991,6 +991,10 @@ class RoomManager {
             id: room.currentLocation.id,
             previewUrl: room.currentLocation.previewUrl || room.currentLocation.imageUrl,
             imageUrl: room.currentLocation.imageUrl,
+            originalUrl:
+              room.currentLocation.originalUrl ||
+              room.currentLocation.fallbackUrl ||
+              room.currentLocation.imageUrl,
             fallbackUrl: room.currentLocation.fallbackUrl || room.currentLocation.imageUrl,
             isPano: room.currentLocation.isPano,
             cityCode: room.currentLocation.cityCode,
@@ -1000,6 +1004,10 @@ class RoomManager {
             id: room.currentLocation.id,
             previewUrl: room.currentLocation.previewUrl || room.currentLocation.imageUrl,
             imageUrl: room.currentLocation.imageUrl,
+            originalUrl:
+              room.currentLocation.originalUrl ||
+              room.currentLocation.fallbackUrl ||
+              room.currentLocation.imageUrl,
             fallbackUrl: room.currentLocation.fallbackUrl || room.currentLocation.imageUrl,
             isPano: room.currentLocation.isPano,
             cityCode: room.currentLocation.cityCode,
