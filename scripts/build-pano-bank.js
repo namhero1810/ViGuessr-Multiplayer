@@ -147,8 +147,33 @@ async function harvestCityExtras(city, existingCityCells, targetTotalCells = 45)
 }
 
 async function main() {
-  const districts = Object.values(getAllDistrictsMap());
+  const mergeArg = process.argv.find((a) => a.startsWith('--merge-districts='));
+  const outPath = path.join(__dirname, '..', 'server', 'data', 'pano_bank.json');
   const byId = new Map();
+
+  if (mergeArg) {
+    const codes = new Set(mergeArg.replace('--merge-districts=', '').split(',').map((s) => s.trim()).filter(Boolean));
+    if (fs.existsSync(outPath)) {
+      const existing = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+      for (const item of existing) byId.set(item.id, item);
+    }
+    const allDistricts = getAllDistrictsMap();
+    for (const code of codes) {
+      const d = allDistricts[code];
+      if (!d) continue;
+      const items = await harvestDistrict(d, 16);
+      for (const item of items) {
+        if (!byId.has(item.id)) byId.set(item.id, item);
+      }
+      console.log(`Merged District ${d.code}: ${items.length} cells`);
+    }
+    const allItems = Array.from(byId.values());
+    fs.writeFileSync(outPath, JSON.stringify(allItems), 'utf8');
+    console.log(`Saved ${allItems.length} total unique 360 panos to ${outPath}`);
+    return;
+  }
+
+  const districts = Object.values(getAllDistrictsMap());
   const cityCells = new Map();
 
   for (const d of districts) {
@@ -180,7 +205,6 @@ async function main() {
   }
 
   const allItems = Array.from(byId.values());
-  const outPath = path.join(__dirname, '..', 'server', 'data', 'pano_bank.json');
   fs.writeFileSync(outPath, JSON.stringify(allItems), 'utf8');
   console.log(`Saved ${allItems.length} total unique 360 panos to ${outPath}`);
 }

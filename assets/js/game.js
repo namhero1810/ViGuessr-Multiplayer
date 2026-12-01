@@ -89,17 +89,18 @@
 
   function applyDistrictMask(map, district) {
     if (!district || !Array.isArray(district.polygon)) return;
-    const worldRing = [
-      [90, -180],
-      [90, 180],
-      [-90, 180],
-      [-90, -180],
+    const vietnamOuterRing = [
+      [8, 100],
+      [8, 112],
+      [24, 112],
+      [24, 100],
     ];
-    L.polygon([worldRing, district.polygon], {
+    L.polygon([vietnamOuterRing, district.polygon], {
       stroke: false,
       fillColor: '#0c2340',
       fillOpacity: 0.62,
       interactive: false,
+      noClip: true,
     }).addTo(map);
 
     const border = L.polygon(district.polygon, {
@@ -107,6 +108,7 @@
       weight: 3,
       fillOpacity: 0,
       interactive: false,
+      noClip: true,
     }).addTo(map);
 
     const bounds = border.getBounds();
@@ -140,7 +142,10 @@
       return;
     }
 
-    const map = L.map('map', { attributionControl: false }).setView(center, zoom);
+    const map = L.map('map', {
+      attributionControl: false,
+      renderer: L.svg({ padding: 2 }),
+    }).setView(center, zoom);
     L.tileLayer(tileUrl, { maxZoom: 19 }).addTo(map);
 
     if (state.districtInfo) {
@@ -222,7 +227,12 @@
           panorama: fastUrl,
           loadingImg: null,
           defaultYaw: 0,
-          defaultZoomLvl: -96,
+          defaultPitch: 0,
+          defaultZoomLvl: 45,
+          minFov: 28,
+          maxFov: 75,
+          fisheye: false,
+          moveInertia: 0.75,
           navbar: ['zoom', 'fullscreen'],
           mousewheel: true,
           touchmoveTwoFingers: true,
@@ -344,7 +354,10 @@
       state.resultMap = null;
     }
 
-    const rMap = L.map('result-map', { attributionControl: false }).setView(
+    const rMap = L.map('result-map', {
+      attributionControl: false,
+      renderer: L.svg({ padding: 2 }),
+    }).setView(
       [trueLoc.lat, trueLoc.lng],
       13
     );

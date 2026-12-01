@@ -183,3 +183,50 @@ test('pre-warmed Pano Bank serves rounds instantly with previewUrl + imageUrl an
     }
   }
 });
+
+test('consecutive matches do not repeat recently played locations even with pre-warmed urlCache', async () => {
+  clearPanoCache();
+  const mockFetch = async (url) => {
+    const id = new URL(url).pathname.replace('/', '');
+    return {
+      ok: true,
+      json: async () => ({
+        id,
+        thumb_1024_url: `https://example.com/${id}-1024.jpg`,
+        thumb_2048_url: `https://example.com/${id}-2048.jpg`,
+        thumb_original_url: `https://example.com/${id}-orig.jpg`,
+      }),
+    };
+  };
+
+  await prewarmRegionUrls('HN', null, 5, { fetchImpl: mockFetch });
+
+  // Match 1 (3 rounds)
+  const match1Ids = new Set();
+  const match1Coords = [];
+  for (let r = 0; r < 3; r += 1) {
+    const loc = await fetchMapillaryLocation('HN', match1Ids, {
+      useBank: true,
+      fetchImpl: mockFetch,
+      excludeCoords: match1Coords,
+      disableBackgroundWarm: true,
+    });
+    match1Ids.add(loc.id);
+    match1Coords.push({ lat: loc.lat, lng: loc.lng });
+  }
+
+  // Match 2 (new empty excludeIds, simulating Duels -> Party reset)
+  const match2Ids = new Set();
+  const match2Coords = [];
+  for (let r = 0; r < 5; r += 1) {
+    const loc = await fetchMapillaryLocation('HN', match2Ids, {
+      useBank: true,
+      fetchImpl: mockFetch,
+      excludeCoords: match2Coords,
+      disableBackgroundWarm: true,
+    });
+    assert.equal(match1Ids.has(loc.id), false, `Match 2 repeated Match 1 id ${loc.id}`);
+    match2Ids.add(loc.id);
+    match2Coords.push({ lat: loc.lat, lng: loc.lng });
+  }
+});

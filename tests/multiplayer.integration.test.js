@@ -92,6 +92,11 @@ test('Party Room: synced ROUND_PREPARING -> ROUND_ACTIVE barrier, anti-cheat, 2 
     const activeState = await startedPromise;
     assert.equal(activeState.phase, 'ROUND_ACTIVE');
     assert.ok(activeState.roundEndsAt > Date.now());
+    assert.ok(typeof activeState.remainingMs === 'number' && activeState.remainingMs > 50000);
+
+    const pingRes = await new Promise((resolve) => c1.emit('time:ping', 123.45, resolve));
+    assert.equal(pingRes.clientSentPerf, 123.45);
+    assert.ok(typeof pingRes.serverNow === 'number');
 
     // Round 1 guesses
     await emitAck(c1, 'game:submit_guess', { code, coord: { lat: 21.0287, lng: 105.8526 } });

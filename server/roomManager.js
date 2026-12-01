@@ -152,6 +152,7 @@ class RoomManager {
       players: new Map([[playerId, player]]),
       roundNumber: 0,
       usedImageIds: new Set(),
+      recentMatchImageIds: [],
       usedCoords: [],
       currentLocation: null,
       prefetchedLocationPromise: null,
@@ -422,11 +423,16 @@ class RoomManager {
       location = null;
     }
 
+    const combinedExcludeIds = new Set([
+      ...room.usedImageIds,
+      ...room.recentMatchImageIds,
+    ]);
+
     if (!location) {
       try {
         location = await this.locationProvider(
           room.settings.region,
-          room.usedImageIds,
+          combinedExcludeIds,
           {
             districtCode: room.settings.district,
             excludeCoords: room.usedCoords.map((c) => ({ lat: c.lat, lng: c.lng })),
@@ -434,13 +440,35 @@ class RoomManager {
           }
         );
       } catch (err) {
-        room.phase = room.roundNumber === 0 ? 'LOBBY' : 'ROUND_RESULT';
-        throw err;
+        if (room.recentMatchImageIds.length > 0) {
+          try {
+            location = await this.locationProvider(
+              room.settings.region,
+              room.usedImageIds,
+              {
+                districtCode: room.settings.district,
+                excludeCoords: room.usedCoords.map((c) => ({ lat: c.lat, lng: c.lng })),
+                excludeCities: room.usedCoords.slice(-2).map((c) => c.cityCode).filter(Boolean),
+              }
+            );
+          } catch (err2) {
+            room.phase = room.roundNumber === 0 ? 'LOBBY' : 'ROUND_RESULT';
+            throw err2;
+          }
+        } else {
+          room.phase = room.roundNumber === 0 ? 'LOBBY' : 'ROUND_RESULT';
+          throw err;
+        }
       }
     }
 
     room.roundNumber += 1;
-    room.usedImageIds.add(String(location.id));
+    const locIdStr = String(location.id);
+    room.usedImageIds.add(locIdStr);
+    room.recentMatchImageIds.push(locIdStr);
+    if (room.recentMatchImageIds.length > 50) {
+      room.recentMatchImageIds.shift();
+    }
     room.usedCoords.push({
       lat: location.lat,
       lng: location.lng,
@@ -474,7 +502,10 @@ class RoomManager {
     const shouldPrefetch =
       room.settings.mode === 'duels' || room.roundNumber < room.settings.totalRounds;
     if (shouldPrefetch) {
-      const usedSnapshot = new Set(room.usedImageIds);
+      const usedSnapshot = new Set([
+        ...room.usedImageIds,
+        ...room.recentMatchImageIds,
+      ]);
       const coordsSnapshot = room.usedCoords.map((c) => ({ lat: c.lat, lng: c.lng }));
       const citiesSnapshot = room.usedCoords.slice(-2).map((c) => c.cityCode).filter(Boolean);
       room.prefetchedLocationPromise = Promise.resolve()
@@ -633,6 +664,7 @@ class RoomManager {
       playerId: player.id,
       countdownTriggered,
       roundEndsAt: room.roundEndsAt,
+      remainingMs: room.roundEndsAt ? Math.max(0, room.roundEndsAt - this.nowFn()) : null,
       allLocked,
       roundResult,
       state: this.getPublicRoomState(room.code),
@@ -982,6 +1014,16 @@ class RoomManager {
         ? getDuelsMultiplier(room.roundNumber || 1, room.settings.multiplierStartRound)
         : 1;
 
+    const now = this.nowFn();
+    const remainingMs =
+      room.phase === 'ROUND_ACTIVE' && room.roundEndsAt
+        ? Math.max(0, room.roundEndsAt - now)
+        : null;
+    const prepareRemainingMs =
+      room.phase === 'ROUND_PREPARING' && room.prepareEndsAt
+        ? Math.max(0, room.prepareEndsAt - now)
+        : null;
+
     return {
       code: room.code,
       phase: room.phase,
@@ -993,11 +1035,13 @@ class RoomManager {
       currentLocation,
       readyPlayerIds: Array.from(room.readyPlayerIds),
       prepareEndsAt: room.prepareEndsAt,
+      prepareRemainingMs,
       roundStartedAt: room.roundStartedAt,
       roundEndsAt: room.roundEndsAt,
+      remainingMs,
       countdownTriggeredBy: room.countdownTriggeredBy,
       countdownTriggeredAt: room.countdownTriggeredAt,
-      serverNow: this.nowFn(),
+      serverNow: now,
       latestRoundSummary:
         room.roundHistory.length > 0
           ? room.roundHistory[room.roundHistory.length - 1]

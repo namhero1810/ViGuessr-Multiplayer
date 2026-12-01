@@ -11,7 +11,11 @@
     playerToken: sessionStorage.getItem('vg_mp_token') || null,
     roomCode: null,
     room: null,
-    clockOffsetMs: 0,
+    rttMs: 0,
+    activeRoundDeadlinePerf: null,
+    anchoredRoundNumber: 0,
+    anchoredRoundEndsAt: null,
+    prepareDeadlinePerf: null,
     timerInterval: null,
     prepareInterval: null,
     panoViewer: null,
@@ -105,17 +109,18 @@
 
   function applyDistrictMask(map, district) {
     if (!district || !Array.isArray(district.polygon)) return;
-    const worldRing = [
-      [90, -180],
-      [90, 180],
-      [-90, 180],
-      [-90, -180],
+    const vietnamOuterRing = [
+      [8, 100],
+      [8, 112],
+      [24, 112],
+      [24, 100],
     ];
-    L.polygon([worldRing, district.polygon], {
+    L.polygon([vietnamOuterRing, district.polygon], {
       stroke: false,
       fillColor: '#0c2340',
       fillOpacity: 0.62,
       interactive: false,
+      noClip: true,
     }).addTo(map);
 
     const border = L.polygon(district.polygon, {
@@ -123,6 +128,7 @@
       weight: 3,
       fillOpacity: 0,
       interactive: false,
+      noClip: true,
     }).addTo(map);
 
     const bounds = border.getBounds();
@@ -376,7 +382,12 @@
           panorama: fastUrl,
           loadingImg: null,
           defaultYaw: 0,
-          defaultZoomLvl: -96,
+          defaultPitch: 0,
+          defaultZoomLvl: 45,
+          minFov: 28,
+          maxFov: 75,
+          fisheye: false,
+          moveInertia: 0.75,
           navbar: ['zoom', 'fullscreen'],
           mousewheel: true,
           touchmoveTwoFingers: true,
@@ -424,14 +435,17 @@
       chipsEl.appendChild(chip);
     });
 
+    if (typeof room.prepareRemainingMs === 'number') {
+      state.prepareDeadlinePerf = performance.now() + Math.max(0, room.prepareRemainingMs);
+    }
+
     if (state.prepareInterval) clearInterval(state.prepareInterval);
     const updateTimeoutText = () => {
-      if (!state.room || state.room.phase !== 'ROUND_PREPARING' || !state.room.prepareEndsAt) {
+      if (!state.room || state.room.phase !== 'ROUND_PREPARING' || !state.prepareDeadlinePerf) {
         $('mp-prepare-timeout').textContent = '';
         return;
       }
-      const adjustedNow = Date.now() + state.clockOffsetMs;
-      const remain = Math.max(0, Math.ceil((state.room.prepareEndsAt - adjustedNow) / 1000));
+      const remain = Math.max(0, Math.ceil((state.prepareDeadlinePerf - performance.now()) / 1000));
       $('mp-prepare-timeout').textContent = `Tự bắt đầu sau ${remain}s`;
     };
     updateTimeoutText();
@@ -482,6 +496,7 @@
     const map = L.map('mp-minimap', {
       zoomControl: true,
       attributionControl: false,
+      renderer: L.svg({ padding: 2 }),
     }).setView(center, zoom);
 
     L.tileLayer(state.tileUrl, { maxZoom: 19 }).addTo(map);
@@ -577,18 +592,38 @@
     }
   }
 
+  function syncActiveDeadline(room, force = false) {
+    if (!room || room.phase !== 'ROUND_ACTIVE' || typeof room.remainingMs !== 'number') {
+      return;
+    }
+    const oneWayMs = Math.min(Math.max(0, state.rttMs / 2), 1000);
+    const candidateDeadline = performance.now() + Math.max(0, room.remainingMs - oneWayMs);
+
+    const shouldReanchor =
+      force ||
+      state.activeRoundDeadlinePerf === null ||
+      state.anchoredRoundNumber !== room.roundNumber ||
+      state.anchoredRoundEndsAt !== room.roundEndsAt ||
+      Math.abs(candidateDeadline - state.activeRoundDeadlinePerf) > 1500;
+
+    if (shouldReanchor) {
+      state.activeRoundDeadlinePerf = candidateDeadline;
+      state.anchoredRoundNumber = room.roundNumber;
+      state.anchoredRoundEndsAt = room.roundEndsAt;
+    }
+  }
+
   function startSyncedTimer(room) {
+    syncActiveDeadline(room, false);
     if (state.timerInterval) {
-      clearInterval(state.timerInterval);
-      state.timerInterval = null;
+      return;
     }
 
     const tick = () => {
-      if (!state.room || state.room.phase !== 'ROUND_ACTIVE' || !state.room.roundEndsAt) {
+      if (!state.room || state.room.phase !== 'ROUND_ACTIVE' || state.activeRoundDeadlinePerf === null) {
         return;
       }
-      const adjustedNow = Date.now() + state.clockOffsetMs;
-      const remainSec = Math.max(0, (state.room.roundEndsAt - adjustedNow) / 1000);
+      const remainSec = Math.max(0, (state.activeRoundDeadlinePerf - performance.now()) / 1000);
       const text = formatDuration(remainSec);
 
       const isUrgent = remainSec <= 15;
@@ -601,7 +636,7 @@
     };
 
     tick();
-    state.timerInterval = setInterval(tick, 250);
+    state.timerInterval = setInterval(tick, 200);
   }
 
   function renderResultMapForSummary(roundSummary) {
@@ -610,7 +645,10 @@
       state.resultMap = null;
     }
 
-    const map = L.map('mp-result-map', { attributionControl: false }).setView(
+    const map = L.map('mp-result-map', {
+      attributionControl: false,
+      renderer: L.svg({ padding: 2 }),
+    }).setView(
       [roundSummary.trueLocation.lat, roundSummary.trueLocation.lng],
       13
     );
@@ -797,11 +835,14 @@
     state.room = room;
     state.roomCode = room.code;
 
-    if (room.serverNow) {
-      state.clockOffsetMs = room.serverNow - Date.now();
-    }
-
     if (room.phase === 'LOBBY') {
+      if (state.timerInterval) {
+        clearInterval(state.timerInterval);
+        state.timerInterval = null;
+      }
+      state.activeRoundDeadlinePerf = null;
+      state.anchoredRoundNumber = 0;
+      state.anchoredRoundEndsAt = null;
       hidePreparingOverlay();
       destroyPanoViewer();
       state.currentImageId = null;
@@ -1081,16 +1122,45 @@
     });
   }
 
+  function measureRtt(socket) {
+    let bestRtt = Infinity;
+    let samples = 0;
+    const sampleOnce = () => {
+      const t0 = performance.now();
+      socket.emit('time:ping', t0, () => {
+        const rtt = performance.now() - t0;
+        if (rtt < bestRtt) {
+          bestRtt = rtt;
+          state.rttMs = rtt;
+        }
+        samples += 1;
+        if (samples < 3) {
+          setTimeout(sampleOnce, 300);
+        }
+      });
+    };
+    sampleOnce();
+  }
+
   function initSocket() {
     const socket = io();
     state.socket = socket;
 
+    socket.on('connect', () => {
+      measureRtt(socket);
+    });
     socket.on('room:state', (room) => handleRoomState(room));
     socket.on('room:chat_message', (msg) => appendChatMessage(msg));
     socket.on('room:toast', (payload) => {
       if (payload && payload.message) showToast(payload.message);
     });
-    socket.on('round:countdown_triggered', () => {
+    socket.on('round:countdown_triggered', (payload) => {
+      if (payload && typeof payload.remainingMs === 'number') {
+        const oneWayMs = Math.min(Math.max(0, state.rttMs / 2), 1000);
+        state.activeRoundDeadlinePerf =
+          performance.now() + Math.max(0, payload.remainingMs - oneWayMs);
+        state.anchoredRoundEndsAt = payload.roundEndsAt;
+      }
       showToast('Có người vừa chốt! Còn 15 giây cuối!');
     });
     socket.on('round:loading', () => {

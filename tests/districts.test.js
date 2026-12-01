@@ -23,6 +23,28 @@ test('all districts in districts.json have valid polygons and centers inside the
   }
 });
 
+test('all 12 urban districts of Hà Nội exist with valid polygons', () => {
+  const expectedHn = [
+    'HN_HOAN_KIEM',
+    'HN_BA_DINH',
+    'HN_DONG_DA',
+    'HN_HAI_BA_TRUNG',
+    'HN_CAU_GIAY',
+    'HN_TAY_HO',
+    'HN_THANH_XUAN',
+    'HN_HOANG_MAI',
+    'HN_LONG_BIEN',
+    'HN_NAM_TU_LIEM',
+    'HN_BAC_TU_LIEM',
+    'HN_HA_DONG',
+  ];
+  for (const code of expectedHn) {
+    const d = getDistrict(code);
+    assert.ok(d, `Missing Hà Nội district ${code}`);
+    assert.ok(Array.isArray(d.polygon) && d.polygon.length >= 4);
+  }
+});
+
 test('pointInPolygon accurately distinguishes inside vs outside Hoàn Kiếm', () => {
   const hk = getDistrict('HN_HOAN_KIEM');
   assert.ok(hk, 'HN_HOAN_KIEM should exist');

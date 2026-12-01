@@ -12,6 +12,11 @@ const TARGETS = [
   { code: 'HN_CAU_GIAY', cityCode: 'HN', name: 'Quận Cầu Giấy', query: 'Quận Cầu Giấy, Hà Nội, Vietnam', scaleMeters: 6500, seedCenters: [[21.0338, 105.7945], [21.0275, 105.7920]] },
   { code: 'HN_TAY_HO', cityCode: 'HN', name: 'Quận Tây Hồ', query: 'Quận Tây Hồ, Hà Nội, Vietnam', scaleMeters: 7500, seedCenters: [[21.0580, 105.8230], [21.0710, 105.8180]] },
   { code: 'HN_THANH_XUAN', cityCode: 'HN', name: 'Quận Thanh Xuân', query: 'Quận Thanh Xuân, Hà Nội, Vietnam', scaleMeters: 6000, seedCenters: [[20.9960, 105.8080], [20.9910, 105.8170]] },
+  { code: 'HN_HOANG_MAI', cityCode: 'HN', name: 'Quận Hoàng Mai', query: 'Quận Hoàng Mai, Hà Nội, Vietnam', scaleMeters: 7500, seedCenters: [[20.9745, 105.8445], [20.9675, 105.8260], [20.9850, 105.8590]] },
+  { code: 'HN_LONG_BIEN', cityCode: 'HN', name: 'Quận Long Biên', query: 'Quận Long Biên, Hà Nội, Vietnam', scaleMeters: 9000, seedCenters: [[21.0455, 105.8870], [21.0530, 105.9040], [21.0310, 105.8950]] },
+  { code: 'HN_NAM_TU_LIEM', cityCode: 'HN', name: 'Quận Nam Từ Liêm', query: 'Quận Nam Từ Liêm, Hà Nội, Vietnam', scaleMeters: 8000, seedCenters: [[21.0205, 105.7640], [21.0080, 105.7780], [21.0310, 105.7710]] },
+  { code: 'HN_BAC_TU_LIEM', cityCode: 'HN', name: 'Quận Bắc Từ Liêm', query: 'Quận Bắc Từ Liêm, Hà Nội, Vietnam', scaleMeters: 8500, seedCenters: [[21.0640, 105.7780], [21.0550, 105.7640], [21.0730, 105.7880]] },
+  { code: 'HN_HA_DONG', cityCode: 'HN', name: 'Quận Hà Đông', query: 'Quận Hà Đông, Hà Nội, Vietnam', scaleMeters: 8500, seedCenters: [[20.9715, 105.7785], [20.9630, 105.7660], [20.9790, 105.7880]] },
 
   // TP. Hồ Chí Minh (7)
   { code: 'HCM_Q1', cityCode: 'TPHCM', name: 'Quận 1', query: 'Quận 1, Thành phố Hồ Chí Minh, Vietnam', scaleMeters: 5000, seedCenters: [[10.7769, 106.7009], [10.7798, 106.6990]] },
@@ -165,17 +170,30 @@ async function fetchDistrict(item) {
 }
 
 async function main() {
-  const out = {};
+  const onlyMissing = process.argv.includes('--only-missing');
+  const outDir = path.join(__dirname, '..', 'server', 'data');
+  fs.mkdirSync(outDir, { recursive: true });
+  const outFile = path.join(outDir, 'districts.json');
+
+  let out = {};
+  if (onlyMissing && fs.existsSync(outFile)) {
+    try {
+      out = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+    } catch (_) {
+      out = {};
+    }
+  }
+
   for (const item of TARGETS) {
+    if (onlyMissing && out[item.code]) {
+      continue;
+    }
     const d = await fetchDistrict(item);
     out[d.code] = d;
     console.log(`${d.code} (${d.name}): ${d.polygon.length} pts [${d.source}]`);
     await sleep(1100);
   }
 
-  const outDir = path.join(__dirname, '..', 'server', 'data');
-  fs.mkdirSync(outDir, { recursive: true });
-  const outFile = path.join(outDir, 'districts.json');
   fs.writeFileSync(outFile, JSON.stringify(out, null, 2), 'utf8');
   console.log(`Saved ${Object.keys(out).length} districts to ${outFile}`);
 }

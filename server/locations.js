@@ -14,6 +14,7 @@ const DEFAULT_MAPILLARY_TOKEN =
   'MLY|24113623194974280|5bf83fa202912f1cc3210b2cf968fb65';
 
 const URL_TTL_MS = 45 * 60 * 1000;
+const RECENT_SERVED_TTL_MS = 30 * 60 * 1000;
 const MAX_POOL_CELLS = 300;
 const CITY_CELL_DEG = 0.004; // ~440m grid cell
 const DISTRICT_CELL_DEG = 0.0014; // ~155m grid cell
@@ -175,11 +176,27 @@ const panoPools = new Map();
 const urlCache = new Map();
 // Dead IDs (404/deleted on Mapillary) evicted for this process lifetime
 const deadImageIds = new Set();
+// Cross-match recency tracker: imageId -> lastServedTimestamp
+const recentlyServedAt = new Map();
 
 function clearPanoCache() {
   panoPools.clear();
   urlCache.clear();
   deadImageIds.clear();
+  recentlyServedAt.clear();
+}
+
+function isRecentlyServed(id) {
+  const ts = recentlyServedAt.get(String(id));
+  return Boolean(ts && Date.now() - ts < RECENT_SERVED_TTL_MS);
+}
+
+function markServed(id) {
+  recentlyServedAt.set(String(id), Date.now());
+  if (recentlyServedAt.size > 1000) {
+    const oldestKey = recentlyServedAt.keys().next().value;
+    recentlyServedAt.delete(oldestKey);
+  }
 }
 
 function getPoolSize(poolKey) {
@@ -507,6 +524,7 @@ async function prewarmRegionUrls(regionCode = 'HN', districtCode = null, count =
   for (const item of candidates) {
     if (chosen.length >= count) break;
     if (deadImageIds.has(item.id)) continue;
+    if (isRecentlyServed(item.id)) continue;
     if (isUrlFresh(urlCache.get(item.id))) continue;
     if (minDistanceToAny(item.lat, item.lng, chosenCoords) < minDist) continue;
     chosen.push(item);
@@ -568,10 +586,25 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
       );
       if (eligible.length === 0) continue;
 
-      const freshOnes = eligible.filter((item) => isUrlFresh(urlCache.get(item.id)));
-      if (freshOnes.length > 0) {
-        const picked = freshOnes[Math.floor(Math.random() * freshOnes.length)];
+      const unplayed = eligible.filter((item) => !isRecentlyServed(item.id));
+      const playedLru = eligible
+        .filter((item) => isRecentlyServed(item.id))
+        .sort((a, b) => (recentlyServedAt.get(a.id) || 0) - (recentlyServedAt.get(b.id) || 0));
+
+      // Prefer unplayed locations first so consecutive matches never repeat
+      const freshUnplayed = unplayed.filter((item) => isUrlFresh(urlCache.get(item.id)));
+      if (freshUnplayed.length > 0) {
+        const picked = freshUnplayed[Math.floor(Math.random() * freshUnplayed.length)];
         const urls = urlCache.get(picked.id);
+        markServed(picked.id);
+        if (!options.disableBackgroundWarm) {
+          prewarmRegionUrls(
+            effectiveCityCode,
+            district ? district.code : null,
+            2,
+            { token, fetchImpl }
+          ).catch(() => {});
+        }
         return {
           ...picked,
           previewUrl: urls.previewUrl,
@@ -581,10 +614,13 @@ async function fetchMapillaryLocation(regionCode = 'HN', excludeIds = new Set(),
         };
       }
 
-      const shuffled = shuffleArray(eligible).slice(0, 4);
-      for (const candidate of shuffled) {
+      const candidatePool =
+        unplayed.length > 0 ? shuffleArray(unplayed).slice(0, 4) : playedLru.slice(0, 4);
+
+      for (const candidate of candidatePool) {
         const urls = await fetchUrlsById(candidate.id, token, fetchImpl).catch(() => null);
         if (urls) {
+          markServed(candidate.id);
           return {
             ...candidate,
             previewUrl: urls.previewUrl,

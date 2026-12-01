@@ -159,6 +159,12 @@ function createServer(options = {}) {
   io.on('connection', (socket) => {
     const ip = socket.data.clientIp || getClientIp(socket);
 
+    socket.on('time:ping', (clientSentPerf, ack) => {
+      if (typeof ack === 'function') {
+        ack({ serverNow: Date.now(), clientSentPerf });
+      }
+    });
+
     socket.on('room:create', (payload = {}, ack) => {
       try {
         if (!options.disableRateLimit) {
@@ -282,6 +288,7 @@ function createServer(options = {}) {
           io.to(code).emit('round:countdown_triggered', {
             triggeredBy: res.playerId,
             roundEndsAt: res.roundEndsAt,
+            remainingMs: res.remainingMs,
             serverNow: Date.now(),
           });
         }
