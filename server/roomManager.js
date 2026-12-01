@@ -152,6 +152,7 @@ class RoomManager {
       players: new Map([[playerId, player]]),
       roundNumber: 0,
       usedImageIds: new Set(),
+      usedCoords: [],
       currentLocation: null,
       prefetchedLocationPromise: null,
       readyPlayerIds: new Set(),
@@ -374,6 +375,7 @@ class RoomManager {
     room.phase = 'LOADING_ROUND';
     room.roundNumber = 0;
     room.usedImageIds.clear();
+    room.usedCoords = [];
     room.roundHistory = [];
     room.currentLocation = null;
     room.prefetchedLocationPromise = null;
@@ -409,8 +411,11 @@ class RoomManager {
     let location = null;
     try {
       if (room.prefetchedLocationPromise) {
-        location = await room.prefetchedLocationPromise;
+        const candidate = await room.prefetchedLocationPromise;
         room.prefetchedLocationPromise = null;
+        if (candidate && !room.usedImageIds.has(String(candidate.id))) {
+          location = candidate;
+        }
       }
     } catch (_) {
       room.prefetchedLocationPromise = null;
@@ -422,7 +427,11 @@ class RoomManager {
         location = await this.locationProvider(
           room.settings.region,
           room.usedImageIds,
-          { districtCode: room.settings.district }
+          {
+            districtCode: room.settings.district,
+            excludeCoords: room.usedCoords.map((c) => ({ lat: c.lat, lng: c.lng })),
+            excludeCities: room.usedCoords.slice(-2).map((c) => c.cityCode).filter(Boolean),
+          }
         );
       } catch (err) {
         room.phase = room.roundNumber === 0 ? 'LOBBY' : 'ROUND_RESULT';
@@ -432,6 +441,11 @@ class RoomManager {
 
     room.roundNumber += 1;
     room.usedImageIds.add(String(location.id));
+    room.usedCoords.push({
+      lat: location.lat,
+      lng: location.lng,
+      cityCode: location.cityCode,
+    });
     room.currentLocation = location;
     room.phase = 'ROUND_PREPARING';
     room.readyPlayerIds = new Set();
@@ -460,10 +474,15 @@ class RoomManager {
     const shouldPrefetch =
       room.settings.mode === 'duels' || room.roundNumber < room.settings.totalRounds;
     if (shouldPrefetch) {
+      const usedSnapshot = new Set(room.usedImageIds);
+      const coordsSnapshot = room.usedCoords.map((c) => ({ lat: c.lat, lng: c.lng }));
+      const citiesSnapshot = room.usedCoords.slice(-2).map((c) => c.cityCode).filter(Boolean);
       room.prefetchedLocationPromise = Promise.resolve()
         .then(() =>
-          this.locationProvider(room.settings.region, room.usedImageIds, {
+          this.locationProvider(room.settings.region, usedSnapshot, {
             districtCode: room.settings.district,
+            excludeCoords: coordsSnapshot,
+            excludeCities: citiesSnapshot,
           })
         )
         .catch(() => null);
@@ -741,6 +760,7 @@ class RoomManager {
 
     room.phase = 'LOBBY';
     room.roundNumber = 0;
+    room.usedCoords = [];
     room.currentLocation = null;
     room.prefetchedLocationPromise = null;
     room.readyPlayerIds = new Set();

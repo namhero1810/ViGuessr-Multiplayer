@@ -99,8 +99,24 @@ function createServer(options = {}) {
         : []
     );
 
+    const excludeCoordsRaw = String(req.query.excludeCoords || '').trim();
+    const excludeCoords = [];
+    if (excludeCoordsRaw) {
+      for (const pair of excludeCoordsRaw.split(';').slice(-30)) {
+        const [latStr, lngStr] = pair.split(',');
+        const lat = Number(latStr);
+        const lng = Number(lngStr);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          excludeCoords.push({ lat, lng });
+        }
+      }
+    }
+
     try {
-      const loc = await locationFetcher(region, excludeIds, { districtCode });
+      const loc = await locationFetcher(region, excludeIds, {
+        districtCode,
+        excludeCoords,
+      });
       const district = districtCode ? getDistrict(districtCode) : null;
       const regionInfo = getRegionInfo(loc.cityCode || region);
       return res.json({

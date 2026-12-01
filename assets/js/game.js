@@ -11,6 +11,7 @@
     round: 0,
     totalScore: 0,
     excludeIds: [],
+    excludeCoords: [],
     currentLocation: null,
     guessCoord: null,
     regionInfo: null,
@@ -203,6 +204,15 @@
       region: regionCode,
       exclude: state.excludeIds.slice(-40).join(','),
     });
+    if (state.excludeCoords.length > 0) {
+      qs.set(
+        'excludeCoords',
+        state.excludeCoords
+          .slice(-20)
+          .map((c) => `${c.lat.toFixed(5)},${c.lng.toFixed(5)}`)
+          .join(';')
+      );
+    }
     if (districtCode) qs.set('district', districtCode);
 
     try {
@@ -213,6 +223,7 @@
       }
       state.currentLocation = data.location;
       state.excludeIds.push(data.location.id);
+      state.excludeCoords.push({ lat: data.location.lat, lng: data.location.lng });
       mountPanorama(data.location);
     } catch (err) {
       $('pano-loading').classList.remove('visible');
